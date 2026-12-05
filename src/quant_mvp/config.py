@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+
+class InstrumentConfig(BaseModel):
+    symbol: str
+    provider_symbol: str
+    name: str
+    provider: Literal["yfinance", "akshare"]
+    market: Literal["US", "CN", "HK"]
+    currency: Literal["USD", "CNY", "HKD"]
+    sleeve: str
+    is_cash_proxy: bool = False
+    close_tz: str
+    close_time: str = "16:00"
+
+    def close_utc_for_date(self, trade_date: date) -> datetime:
+        hour_str, minute_str = self.close_time.split(":")
+        local_dt = datetime.combine(
+            trade_date,
+            time(int(hour_str), int(minute_str)),
+            tzinfo=ZoneInfo(self.close_tz),
+        )
+        return local_dt.astimezone(UTC)
+
+
+class FxPairConfig(BaseModel):
+    symbol: str
+    provider_symbol: str
+    base_currency: Literal["USD", "CNY", "HKD"]
+    quote_currency: Literal["USD", "CNY", "HKD"]
+    provider: Literal["yfinance"] = "yfinance"
+    close_tz: str = "UTC"
+    close_time: str = "21:00"
+
+    def close_utc_for_date(self, trade_date: date) -> datetime:
+        hour_str, minute_str = self.close_time.split(":")
+        local_dt = datetime.combine(
+            trade_date,
+            time(int(hour_str), int(minute_str)),
+            tzinfo=ZoneInfo(self.close_tz),
+        )
+        return local_dt.astimezone(UTC)
+
+
+class UniverseConfig(BaseModel):
+    instruments: list[InstrumentConfig]
+    fx_pairs: list[FxPairConfig] = Field(default_factory=list)
+
+    def by_symbol(self) -> dict[str, InstrumentConfig]:
+        return {inst.symbol: inst for inst in self.instruments}
+
+    def risky_instruments(self) -> list[InstrumentConfig]:
+        return [inst for inst in self.instruments if not inst.is_cash_proxy]
+
+
+class MarketCostConfig(BaseModel):
+    commission_bps: float = 2.0
+    slippage_bps: float = 3.0
+
+    @property
+    def total_one_way_rate(self) -> float:
+        return (self.commission_bps + self.slippage_bps) / 10_000.0
+
+
+class RiskConfig(BaseModel):
+    max_single_weight: float = 0.35
+    max_market_weight: float = 0.65
+    rebalance_deadband: float = 0.02
+    max_drawdown_throttle: float = 0.15
+    enable_drawdown_throttle: bool = False
+
+
+class DataQualityConfig(BaseModel):
+    max_daily_abs_return: float = 0.25
+    max_staleness_days: int = 7
+    min_history_days: int = 60
+
+
+class DualMomentumParams(BaseModel):
+    lookbacks: list[int] = Field(default_factory=lambda: [20, 60, 120])
+    lookback_weights: list[float] = Field(default_factory=lambda: [0.25, 0.40, 0.35])
+    skip_recent_days: int = 1
+    trend_ma_window: int = 120
+    vol_window: int = 60
+    top_k: int = 4
+    use_abs_momentum: bool = True
+
+    @field_validator("lookback_weights")
+    @classmethod
+    def check_weights_positive(cls, v: list[float]) -> list[float]:
+        if not v or sum(v) <= 0:
+            raise ValueError("lookback_weights must sum to a positive number")
+        return v
+
+
+class TrendRiskParityParams(BaseModel):
+    ma_windows: list[int] = Field(default_factory=lambda: [60, 120, 200])
+    vol_window: int = 60
+    target_annual_vol: float = 0.10
+    max_leverage: float = 1.0
+
+
+class StrategiesConfig(BaseModel):
+    dual_momentum: DualMomentumParams = Field(default_factory=DualMomentumParams)
+    trend_risk_parity: TrendRiskParityParams = Field(default_factory=TrendRiskParityParams)
+
+
+class WalkForwardConfig(BaseModel):
+    train_years: int = 3
+    test_years: int = 1
+    step_years: int = 1
+    metric: Literal["sharpe", "calmar", "cagr"] = "sharpe"
+
+
+class ValidationConfig(BaseModel):
+    walk_forward: WalkForwardConfig = Field(default_factory=WalkForwardConfig)
+
+
+class SettingsConfig(BaseModel):
+    base_currency: Literal["CNY", "USD"] = "CNY"
+    initial_capital: float = 1_000_000.0
+    rebalance_frequency: str = "W-FRI"
+    decision_utc_hour: int = 22
+    cash_symbol: dict[str, str] = Field(
+        default_factory=lambda: {"CNY": "511990.SH", "USD": "BIL"}
+    )
+    costs: dict[str, MarketCostConfig] = Field(
+        default_factory=lambda: {
+            "US": MarketCostConfig(commission_bps=2.0, slippage_bps=3.0),
+            "CN": MarketCostConfig(commission_bps=2.0, slippage_bps=4.0),
+            "HK": MarketCostConfig(commission_bps=8.0, slippage_bps=10.0),
+        }
+    )
+    risk: RiskConfig = Field(default_factory=RiskConfig)
+    data_quality: DataQualityConfig = Field(default_factory=DataQualityConfig)
+    strategies: StrategiesConfig = Field(default_factory=StrategiesConfig)
+    validation: ValidationConfig = Field(default_factory=ValidationConfig)
+
+    def default_cash_symbol(self) -> str:
+        return self.cash_symbol.get(self.base_currency, "BIL")
+
+
+def project_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def load_universe(path: Path | None = None) -> UniverseConfig:
+    cfg_path = path or (project_root() / "config" / "universe.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return UniverseConfig.model_validate(raw)
+
+
+def load_settings(path: Path | None = None) -> SettingsConfig:
+    cfg_path = path or (project_root() / "config" / "settings.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return SettingsConfig.model_validate(raw)

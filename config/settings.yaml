@@ -1,0 +1,58 @@
+base_currency: CNY
+initial_capital: 1000000.0
+rebalance_frequency: ME    # D, W-FRI, ME (monthly recommended for low-turnover ETF rotation)
+decision_utc_hour: 22      # 22:00 UTC ensures US (20:00/21:00 UTC), HK (08:00 UTC), CN (07:00 UTC) closes are complete
+
+# Cash / safe-haven proxy used for unallocated weights & absolute momentum hurdle
+# Note: 511010.SH (5Y CN Treasury ETF) is preferred over 511990.SH in public feeds because
+# EastMoney/Sina daily prices omit money-market ETF daily share-dividend accrual.
+cash_symbol:
+  CNY: 511010.SH
+  USD: BIL
+
+# One-way transaction cost = commission_bps + slippage_bps
+costs:
+  US:
+    commission_bps: 2.0
+    slippage_bps: 3.0
+  CN:
+    commission_bps: 2.0
+    slippage_bps: 4.0
+  HK:
+    commission_bps: 8.0
+    slippage_bps: 10.0
+
+risk:
+  max_single_weight: 0.35
+  max_market_weight: 0.65
+  rebalance_deadband: 0.02
+  max_drawdown_throttle: 0.15      # Optional: scale risky exposure by 0.5 when drawdown exceeds threshold
+  enable_drawdown_throttle: false
+
+data_quality:
+  max_daily_abs_return: 0.25
+  max_staleness_days: 7
+  min_history_days: 60
+
+strategies:
+  dual_momentum:
+    lookbacks: [20, 60, 120]
+    lookback_weights: [0.25, 0.40, 0.35]
+    skip_recent_days: 1
+    trend_ma_window: 120
+    vol_window: 60
+    top_k: 4
+    use_abs_momentum: true
+
+  trend_risk_parity:
+    ma_windows: [60, 120, 200]
+    vol_window: 60
+    target_annual_vol: 0.10
+    max_leverage: 1.0
+
+validation:
+  walk_forward:
+    train_years: 3
+    test_years: 1
+    step_years: 1
+    metric: sharpe

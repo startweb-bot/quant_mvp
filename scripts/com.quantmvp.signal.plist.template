@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd template for automated weekly cross-market signal generation.
+  Runs every Saturday at 09:00 local time (after Friday US close at ~04:00/05:00 CST).
+
+  Install:
+    1. Replace __PROJECT_DIR__ with your local repo path (e.g. /Users/you/Projects/quant-mvp)
+       and copy to ~/Library/LaunchAgents/com.quantmvp.signal.plist
+    2. Copy .env.example to .env and fill in your webhook credentials
+    3. Load with: launchctl load ~/Library/LaunchAgents/com.quantmvp.signal.plist
+  Unload:
+    launchctl unload ~/Library/LaunchAgents/com.quantmvp.signal.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.quantmvp.signal</string>
+
+  <key>WorkingDirectory</key>
+  <string>__PROJECT_DIR__</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>/opt/homebrew/bin/uv run quant sync &amp;&amp; /opt/homebrew/bin/uv run quant signal --strategy trend_risk_parity --notify</string>
+  </array>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>6</integer>
+    <key>Hour</key>
+    <integer>9</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__PROJECT_DIR__/reports/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__PROJECT_DIR__/reports/launchd.err.log</string>
+</dict>
+</plist>

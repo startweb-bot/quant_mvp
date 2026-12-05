@@ -1,0 +1,231 @@
+instruments:
+  # --- US Equities & Bonds (USD) ---
+  - symbol: SPY
+    provider_symbol: SPY
+    name: SPDR S&P 500 ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: us_equity
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: QQQ
+    provider_symbol: QQQ
+    name: Invesco QQQ Trust (Nasdaq 100)
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: us_equity
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: IWM
+    provider_symbol: IWM
+    name: iShares Russell 2000 ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: us_equity
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: TLT
+    provider_symbol: TLT
+    name: iShares 20+ Year Treasury Bond ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: us_bond
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: IEF
+    provider_symbol: IEF
+    name: iShares 7-10 Year Treasury Bond ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: us_bond
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: GLD
+    provider_symbol: GLD
+    name: SPDR Gold Shares
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: gold
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: DBC
+    provider_symbol: DBC
+    name: Invesco DB Commodity Index Tracking Fund
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: commodity
+    is_cash_proxy: false
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: BIL
+    provider_symbol: BIL
+    name: SPDR Bloomberg 1-3 Month T-Bill ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    sleeve: cash
+    is_cash_proxy: true
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  # --- Hong Kong ETFs (HKD) ---
+  - symbol: 2800.HK
+    provider_symbol: 2800.HK
+    name: Tracker Fund of Hong Kong (HSI)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    sleeve: hk_equity
+    is_cash_proxy: false
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: 3033.HK
+    provider_symbol: 3033.HK
+    name: CSOP Hang Seng TECH Index ETF
+    provider: yfinance
+    market: HK
+    currency: HKD
+    sleeve: hk_equity
+    is_cash_proxy: false
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: 3110.HK
+    provider_symbol: 3110.HK
+    name: Global X Hang Seng High Dividend Yield ETF
+    provider: yfinance
+    market: HK
+    currency: HKD
+    sleeve: hk_equity
+    is_cash_proxy: false
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  # --- China A-Share ETFs (CNY) ---
+  - symbol: 510300.SH
+    provider_symbol: "510300"
+    name: 华泰柏瑞沪深300ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cn_equity
+    is_cash_proxy: false
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 510500.SH
+    provider_symbol: "510500"
+    name: 南方中证500ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cn_equity
+    is_cash_proxy: false
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 159915.SZ
+    provider_symbol: "159915"
+    name: 易方达创业板ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cn_equity
+    is_cash_proxy: false
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 510880.SH
+    provider_symbol: "510880"
+    name: 华泰柏瑞红利ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cn_equity
+    is_cash_proxy: false
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 518880.SH
+    provider_symbol: "518880"
+    name: 华安黄金ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: gold
+    is_cash_proxy: false
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 511010.SH
+    provider_symbol: "511010"
+    name: 国泰上证5年期国债ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cash
+    is_cash_proxy: true
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 511260.SH
+    provider_symbol: "511260"
+    name: 国泰上证10年期国债ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cn_bond
+    is_cash_proxy: false
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+  - symbol: 511990.SH
+    provider_symbol: "511990"
+    name: 华宝添益货币ETF
+    provider: akshare
+    market: CN
+    currency: CNY
+    sleeve: cash
+    is_cash_proxy: true
+    close_tz: Asia/Shanghai
+    close_time: "15:00"
+
+fx_pairs:
+  - symbol: USDCNY
+    provider_symbol: "USDCNY=X"
+    base_currency: USD
+    quote_currency: CNY
+    provider: yfinance
+
+  - symbol: HKDCNY
+    provider_symbol: "HKDCNY=X"
+    base_currency: HKD
+    quote_currency: CNY
+    provider: yfinance
+
+  - symbol: USDHKD
+    provider_symbol: "USDHKD=X"
+    base_currency: USD
+    quote_currency: HKD
+    provider: yfinance
