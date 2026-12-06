@@ -32,4 +32,31 @@ uv run quant signal --strategy dual_momentum --dry-run
 
 1. Copy `.env.example` to `.env` and set `FEISHU_WEBHOOK_URL`, `WECOM_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, or `SMTP_*`.
 2. Update your real holdings in `data/state/portfolio_state.json`.
-3. Run `uv run quant signal --strategy dual_momentum --notify`, or install `scripts/com.quantmvp.signal.plist.template` as a macOS `launchd` job.
+3. Run `uv run quant signal --strategy trend_risk_parity --notify`, or install `scripts/com.quantmvp.signal.plist.template` as a macOS `launchd` job.
+
+## Futu OpenD Integration (Paper & Live Trading)
+
+Install the optional Futu SDK extra and keep `FutuOpenD` running locally (`127.0.0.1:11111`):
+
+```bash
+# Install optional futu-api dependency
+uv sync --extra futu
+
+# Check OpenD connectivity, K-line quota, and SIMULATE balances/positions
+uv run quant futu status --env SIMULATE
+
+# Sync live Futu positions into data/state/portfolio_state.json
+uv run quant futu sync-state --env SIMULATE
+
+# Fetch historical bars (raw + HFQ) via Futu into local DuckDB/Parquet
+uv run quant futu sync-bars --markets US,HK --start 2016-01-01
+
+# Preview risk-checked rebalance orders (dry-run by default)
+uv run quant futu trade --strategy trend_risk_parity --env SIMULATE
+
+# Submit to Futu paper trading (prompts for 'CONFIRM')
+uv run quant futu trade --strategy trend_risk_parity --env SIMULATE --execute
+
+# Submit to REAL live account (requires FUTU_TRADE_PASSWORD in .env, --allow-real, and typing 'CONFIRM REAL')
+uv run quant futu trade --strategy trend_risk_parity --env REAL --execute --allow-real
+```

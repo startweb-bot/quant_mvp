@@ -13,7 +13,7 @@ class InstrumentConfig(BaseModel):
     symbol: str
     provider_symbol: str
     name: str
-    provider: Literal["yfinance", "akshare"]
+    provider: Literal["yfinance", "akshare", "futu"]
     market: Literal["US", "CN", "HK"]
     currency: Literal["USD", "CNY", "HKD"]
     sleeve: str
@@ -124,6 +124,24 @@ class ValidationConfig(BaseModel):
     walk_forward: WalkForwardConfig = Field(default_factory=WalkForwardConfig)
 
 
+class FutuConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 11111
+    default_env: Literal["SIMULATE", "REAL"] = "SIMULATE"
+    security_firm: str = "FUTUSECURITIES"
+    order_type: Literal["NORMAL", "MARKET"] = "NORMAL"
+    limit_price_slippage_bps: float = 20.0
+
+
+class ExecutionGuardConfig(BaseModel):
+    allow_real_trading: bool = False
+    allowed_markets: list[str] = Field(default_factory=lambda: ["US", "HK"])
+    max_single_order_notional_base: float = 200_000.0
+    max_total_turnover_pct: float = 0.50
+    max_orders_per_run: int = 12
+    min_order_notional_base: float = 2_000.0
+
+
 class SettingsConfig(BaseModel):
     base_currency: Literal["CNY", "USD"] = "CNY"
     initial_capital: float = 1_000_000.0
@@ -143,6 +161,8 @@ class SettingsConfig(BaseModel):
     data_quality: DataQualityConfig = Field(default_factory=DataQualityConfig)
     strategies: StrategiesConfig = Field(default_factory=StrategiesConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
+    futu: FutuConfig = Field(default_factory=FutuConfig)
+    execution_guards: ExecutionGuardConfig = Field(default_factory=ExecutionGuardConfig)
 
     def default_cash_symbol(self) -> str:
         return self.cash_symbol.get(self.base_currency, "BIL")

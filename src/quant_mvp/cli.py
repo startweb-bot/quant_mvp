@@ -11,8 +11,15 @@ from rich.table import Table
 from quant_mvp.backtest.engine import CrossMarketBacktester
 from quant_mvp.backtest.validation import run_parameter_plateau, run_walk_forward
 from quant_mvp.config import load_settings, load_universe
+from quant_mvp.data.providers.futu_provider import FutuProvider
 from quant_mvp.data.quality import run_quality_checks
-from quant_mvp.data.store import DuckDBStore, build_default_providers, sync_universe
+from quant_mvp.data.store import (
+    DuckDBStore,
+    build_default_providers,
+    compute_incremental_start,
+    sync_universe,
+)
+from quant_mvp.execution.futu_broker import FutuBroker
 from quant_mvp.reporting.html_report import generate_backtest_report
 from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_portfolio_state
 from quant_mvp.signals.notifier import dispatch_notifications
@@ -23,6 +30,12 @@ app = typer.Typer(
     help="Cross-market (US/CN/HK) medium-to-low frequency quantitative MVP CLI.",
     no_args_is_help=True,
 )
+futu_app = typer.Typer(
+    name="futu",
+    help="Futu OpenD market data sync and risk-guarded SIMULATE/REAL order execution.",
+    no_args_is_help=True,
+)
+app.add_typer(futu_app, name="futu")
 console = Console()
 
 
@@ -282,6 +295,244 @@ def signal(
     elif dry_run:
         dispatch_res = dispatch_notifications(payload, dry_run=True)
         console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {dispatch_res}")
+
+
+def _parse_markets(markets_csv: str | None, fallback: list[str]) -> list[str]:
+    if not markets_csv:
+        return list(fallback)
+    return [m.strip().upper() for m in markets_csv.split(",") if m.strip()]
+
+
+def _latest_fx_map(store: DuckDBStore, universe, base_currency: str) -> dict[str, float]:
+    panel = store.load_panel(universe=universe, base_currency=base_currency)
+    latest = panel.fx_to_base.iloc[-1]
+    return {str(col): float(latest[col]) for col in latest.index}
+
+
+@futu_app.command("status")
+def futu_status(
+    env: str = typer.Option("SIMULATE", help="Futu trade environment: SIMULATE | REAL"),
+    markets: str | None = typer.Option(None, help="Comma-separated markets (default from settings: US,HK)."),
+) -> None:
+    """Check Futu OpenD connectivity, K-line quota, account balances, and open positions."""
+    universe = load_universe()
+    settings = load_settings()
+    env_upper = env.upper()
+    if env_upper not in {"SIMULATE", "REAL"}:
+        raise typer.BadParameter("env must be SIMULATE or REAL")
+
+    broker = FutuBroker(settings=settings, universe=universe, env=env_upper)  # type: ignore[arg-type]
+    quota = broker.quote_provider.get_history_quota(get_detail=False)
+    console.print(f"[bold blue]Futu OpenD ({broker.host}:{broker.port}) — Env: {env_upper}[/bold blue]")
+    console.print(f"History K-line Quota: {quota}")
+
+    mkt_list = _parse_markets(markets, settings.execution_guards.allowed_markets)
+    accounts, positions = broker.fetch_accounts_and_positions(markets=mkt_list)
+
+    acc_tbl = Table(title=f"Futu Accounts ({env_upper})")
+    for col in ["Market", "Currency", "Total Assets", "Cash", "Market Val", "Buying Power"]:
+        acc_tbl.add_column(col, justify="right" if col not in {"Market", "Currency"} else "left")
+    for a in accounts:
+        acc_tbl.add_row(
+            a.market,
+            a.currency,
+            f"{a.total_assets:,.2f}",
+            f"{a.cash:,.2f}",
+            f"{a.market_val:,.2f}",
+            f"{a.buying_power:,.2f}",
+        )
+    console.print(acc_tbl)
+
+    if positions:
+        pos_tbl = Table(title=f"Futu Open Positions ({env_upper})")
+        for col in ["Symbol", "Futu Code", "Market", "Qty", "Can Sell", "Cost", "Market Val", "Unrealized PnL"]:
+            pos_tbl.add_column(col, justify="right" if col not in {"Symbol", "Futu Code", "Market"} else "left")
+        for p in positions:
+            pos_tbl.add_row(
+                p.symbol,
+                p.futu_code,
+                p.market,
+                f"{p.qty:,.0f}",
+                f"{p.can_sell_qty:,.0f}",
+                f"{p.cost_price:,.3f}",
+                f"{p.market_val_local:,.2f}",
+                f"{p.unrealized_pnl:+,.2f}",
+            )
+        console.print(pos_tbl)
+    else:
+        console.print("[dim]No open positions found.[/dim]")
+
+
+@futu_app.command("sync-state")
+def futu_sync_state(
+    env: str = typer.Option("SIMULATE", help="Futu trade environment: SIMULATE | REAL"),
+    markets: str | None = typer.Option(None, help="Comma-separated markets (default: US,HK)."),
+    state_file: Path | None = typer.Option(None, help="Override path to portfolio_state.json."),
+) -> None:
+    """Sync live Futu account equity and positions into local portfolio_state.json."""
+    universe = load_universe()
+    settings = load_settings()
+    store = DuckDBStore()
+    fx_map = _latest_fx_map(store, universe, settings.base_currency)
+
+    env_upper = env.upper()
+    if env_upper not in {"SIMULATE", "REAL"}:
+        raise typer.BadParameter("env must be SIMULATE or REAL")
+
+    broker = FutuBroker(settings=settings, universe=universe, env=env_upper)  # type: ignore[arg-type]
+    mkt_list = _parse_markets(markets, settings.execution_guards.allowed_markets)
+    state, _, positions = broker.sync_portfolio_state(
+        fx_to_base=fx_map,
+        markets=mkt_list,
+        state_path=state_file,
+    )
+    console.print(
+        f"[green]Synced Futu ({env_upper}) state:[/green] "
+        f"Total Equity={state.total_equity:,.2f} {state.base_currency}, "
+        f"Positions={len(positions)}"
+    )
+    for sym, w in state.weights.items():
+        console.print(f"  {sym}: {w * 100:.2f}%")
+
+
+@futu_app.command("sync-bars")
+def futu_sync_bars(
+    markets: str = typer.Option("US,HK", help="Comma-separated markets to fetch via Futu OpenD."),
+    start: str = typer.Option("2016-01-01", help="Start date (YYYY-MM-DD)."),
+    end: str | None = typer.Option(None, help="End date (YYYY-MM-DD); defaults to today."),
+    full: bool = typer.Option(False, help="Force full re-download instead of incremental sync."),
+) -> None:
+    """Fetch historical daily bars (raw + HFQ) via Futu OpenD into local DuckDB/Parquet store."""
+    universe = load_universe()
+    settings = load_settings()
+    store = DuckDBStore()
+    provider = FutuProvider(host=settings.futu.host, port=settings.futu.port)
+
+    start_dt = _parse_date(start) or date(2016, 1, 1)
+    end_dt = _parse_date(end) or datetime.now(UTC).date()
+    mkt_set = set(_parse_markets(markets, ["US", "HK"]))
+
+    tbl = Table(title=f"Futu Bar Sync ({start_dt} → {end_dt})")
+    tbl.add_column("Symbol", style="cyan")
+    tbl.add_column("Market")
+    tbl.add_column("Result")
+
+    for inst in universe.instruments:
+        if inst.market not in mkt_set:
+            continue
+        latest = None if full else store.latest_bar_date(inst.market, inst.symbol)
+        fetch_start = compute_incremental_start(latest, start_dt)
+        if fetch_start > end_dt:
+            tbl.add_row(inst.symbol, inst.market, "[green]up-to-date[/green]")
+            continue
+        try:
+            df = provider.fetch_bars(inst, fetch_start, end_dt)
+            total = store.upsert_bars(inst.market, inst.symbol, df)
+            tbl.add_row(inst.symbol, inst.market, f"[green]ok ({len(df)} fetched, {total} total)[/green]")
+        except Exception as exc:  # noqa: BLE001
+            tbl.add_row(inst.symbol, inst.market, f"[red]ERROR: {exc}[/red]")
+
+    store.refresh_views()
+    console.print(tbl)
+
+
+@futu_app.command("trade")
+def futu_trade(
+    strategy: str = typer.Option("trend_risk_parity", help="Strategy to run."),
+    env: str = typer.Option("SIMULATE", help="Futu trade environment: SIMULATE | REAL"),
+    execute: bool = typer.Option(False, help="Actually submit orders to OpenD (default is dry-run preview)."),
+    allow_real: bool = typer.Option(False, help="Explicit unlock flag required alongside --env REAL --execute."),
+    yes: bool = typer.Option(False, help="Skip interactive confirmation in SIMULATE mode (never skipped in REAL)."),
+    markets: str | None = typer.Option(None, help="Comma-separated markets (default from settings: US,HK)."),
+) -> None:
+    """Generate strategy rebalance orders from live Futu state, run risk guards, and optionally execute."""
+    universe = load_universe()
+    settings = load_settings()
+    env_upper = env.upper()
+    if env_upper not in {"SIMULATE", "REAL"}:
+        raise typer.BadParameter("env must be SIMULATE or REAL")
+
+    store = DuckDBStore()
+    panel = store.load_panel(universe=universe, base_currency=settings.base_currency)
+    fx_map = {str(col): float(panel.fx_to_base.iloc[-1][col]) for col in panel.fx_to_base.columns}
+
+    broker = FutuBroker(settings=settings, universe=universe, env=env_upper)  # type: ignore[arg-type]
+    mkt_list = _parse_markets(markets, settings.execution_guards.allowed_markets)
+    state, _, positions = broker.sync_portfolio_state(fx_to_base=fx_map, markets=mkt_list)
+
+    sig_payload, quality = generate_rebalance_signal(
+        panel=panel,
+        settings=settings,
+        universe=universe,
+        strategy_name=strategy,
+        state=state,
+    )
+    if not quality.passed:
+        console.print("[red]ABORTED: Data quality gate failed.[/red]")
+        for err in quality.errors:
+            console.print(f"  - {err}")
+        raise typer.Exit(code=1)
+
+    orders = broker.plan_orders(signal=sig_payload, positions=positions, fx_to_base=fx_map)
+    if not orders:
+        console.print("[green]Portfolio is already within deadband — no orders needed.[/green]")
+        return
+
+    ord_tbl = Table(title=f"Futu Planned Orders ({env_upper} | {'EXECUTE' if execute else 'DRY-RUN'})")
+    for col in ["Side", "Symbol", "Futu Code", "Mkt", "Qty", "Lot", "Ref Px", "Limit Px", "Est Base", "Status", "Note"]:
+        ord_tbl.add_column(col, justify="right" if col in {"Qty", "Lot", "Ref Px", "Limit Px", "Est Base"} else "left")
+    for o in orders:
+        st_color = "green" if o.status == "READY" else "yellow"
+        ord_tbl.add_row(
+            f"[{'red' if o.side == 'SELL' else 'cyan'}]{o.side}[/{'red' if o.side == 'SELL' else 'cyan'}]",
+            o.symbol,
+            o.futu_code,
+            o.market,
+            str(o.qty),
+            str(o.lot_size),
+            f"{o.ref_price_local:.3f}",
+            f"{o.limit_price_local:.3f}",
+            f"{o.est_notional_base:,.0f}",
+            f"[{st_color}]{o.status}[/{st_color}]",
+            o.reason,
+        )
+    console.print(ord_tbl)
+
+    ready_count = sum(1 for o in orders if o.status == "READY")
+    if execute and ready_count > 0:
+        if env_upper == "REAL":
+            token = typer.prompt("REAL LIVE ORDER CONFIRMATION — type 'CONFIRM REAL' to submit")
+            if token.strip() != "CONFIRM REAL":
+                console.print("[yellow]Cancelled by user.[/yellow]")
+                raise typer.Exit(code=0)
+        elif not yes:
+            token = typer.prompt("SIMULATE ORDER CONFIRMATION — type 'CONFIRM' to submit")
+            if token.strip() != "CONFIRM":
+                console.print("[yellow]Cancelled by user.[/yellow]")
+                raise typer.Exit(code=0)
+
+    report = broker.execute_orders(
+        strategy_name=strategy,
+        orders=orders,
+        total_equity_base=state.total_equity,
+        dry_run=not execute,
+        allow_real=allow_real,
+    )
+    if not report.guard_passed:
+        console.print("[bold red]BLOCKED BY EXECUTION RISK GUARD:[/bold red]")
+        for v in report.guard_violations:
+            console.print(f"  [red]- {v}[/red]")
+        raise typer.Exit(code=2)
+
+    console.print(
+        f"\n[bold green]Execution Report ({report.run_id}):[/bold green] "
+        f"submitted={len(report.submitted_orders)}, errors={len(report.errors)}"
+    )
+    for sub in report.submitted_orders:
+        console.print(
+            f"  {sub.status:9s} | {sub.side:4s} {sub.qty:>6d} {sub.futu_code:10s} @ {sub.limit_price_local:.3f} "
+            f"(order_id={sub.order_id or 'N/A'}) {sub.message}"
+        )
 
 
 def _print_results_table(results: list[object]) -> None:

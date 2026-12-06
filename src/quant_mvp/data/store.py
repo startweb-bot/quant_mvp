@@ -360,11 +360,13 @@ def sync_universe(
 
 def build_default_providers() -> dict[str, object]:
     from quant_mvp.data.providers.akshare_provider import AKShareProvider
+    from quant_mvp.data.providers.futu_provider import FutuProvider
     from quant_mvp.data.providers.yfinance_provider import YFinanceProvider
 
     return {
         "yfinance": YFinanceProvider(),
         "akshare": AKShareProvider(),
+        "futu": FutuProvider(),
     }
 
 

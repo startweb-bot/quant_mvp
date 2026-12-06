@@ -56,3 +56,19 @@ validation:
     test_years: 1
     step_years: 1
     metric: sharpe
+
+futu:
+  host: "127.0.0.1"
+  port: 11111
+  default_env: SIMULATE          # SIMULATE (paper) | REAL (live)
+  security_firm: FUTUSECURITIES  # FUTUSECURITIES | FUTUINC | FUTUSG | FUTUAU
+  order_type: NORMAL             # NORMAL (protective limit) | MARKET
+  limit_price_slippage_bps: 20.0 # +/-0.20% limit price buffer around snapshot last_price
+
+execution_guards:
+  allow_real_trading: false      # Safety lock: must explicitly enable or pass --allow-real
+  allowed_markets: [US, HK]      # Only execute orders on markets enabled in your Futu account
+  max_single_order_notional_base: 200000.0
+  max_total_turnover_pct: 0.50
+  max_orders_per_run: 12
+  min_order_notional_base: 2000.0
