@@ -6,7 +6,13 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from quant_mvp.config import FxPairConfig, InstrumentConfig, UniverseConfig, project_root
+from quant_mvp.config import (
+    FxPairConfig,
+    InstrumentConfig,
+    UniverseConfig,
+    WatchlistConfig,
+    project_root,
+)
 from quant_mvp.data.models import BAR_COLUMNS, FX_COLUMNS, MarketPanel
 
 
@@ -21,9 +27,11 @@ class DuckDBStore:
         self.data_dir = data_dir or (project_root() / "data")
         self.bars_dir = self.data_dir / "parquet" / "bars"
         self.fx_dir = self.data_dir / "parquet" / "fx"
+        self.watchlist_dir = self.data_dir / "parquet" / "watchlist"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
+        self.watchlist_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -32,6 +40,79 @@ class DuckDBStore:
 
     def fx_path(self, symbol: str) -> Path:
         return self.fx_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def watchlist_path(self, market: str, symbol: str) -> Path:
+        market_dir = self.watchlist_dir / market
+        market_dir.mkdir(parents=True, exist_ok=True)
+        return market_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def latest_watchlist_date(self, market: str, symbol: str) -> date | None:
+        path = self.watchlist_path(market, symbol)
+        if not path.exists():
+            return None
+        df = pd.read_parquet(path, columns=["trade_date"])
+        if df.empty:
+            return None
+        return pd.to_datetime(df["trade_date"]).max().date()
+
+    def upsert_watchlist_bars(self, market: str, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.watchlist_path(market, symbol)
+        incoming = df[BAR_COLUMNS].copy()
+        incoming["trade_date"] = pd.to_datetime(incoming["trade_date"])
+        incoming["close_utc"] = pd.to_datetime(incoming["close_utc"], utc=True)
+
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["trade_date"] = pd.to_datetime(existing["trade_date"])
+            existing["close_utc"] = pd.to_datetime(existing["close_utc"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+
+        merged = (
+            merged.sort_values("trade_date")
+            .drop_duplicates(subset=["symbol", "trade_date"], keep="last")
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_watchlist_bars(
+        self,
+        symbols: list[str] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> pd.DataFrame:
+        files = sorted(self.watchlist_dir.glob("*/*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=BAR_COLUMNS)
+
+        w_glob = str(self.watchlist_dir / "*" / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        if start_date:
+            clauses.append("trade_date >= ?")
+            params.append(pd.Timestamp(start_date))
+        if end_date:
+            clauses.append("trade_date <= ?")
+            params.append(pd.Timestamp(end_date))
+
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{w_glob}'){where_sql} ORDER BY trade_date, symbol"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["trade_date"] = pd.to_datetime(df["trade_date"])
+            df["close_utc"] = pd.to_datetime(df["close_utc"], utc=True)
+        return df
 
     def latest_bar_date(self, market: str, symbol: str) -> date | None:
         path = self.bar_path(market, symbol)
@@ -107,6 +188,7 @@ class DuckDBStore:
         """Register DuckDB views over Parquet files for ad-hoc SQL exploration."""
         bar_files = list(self.bars_dir.glob("*/*.parquet"))
         fx_files = list(self.fx_dir.glob("*.parquet"))
+        watch_files = list(self.watchlist_dir.glob("*/*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -117,6 +199,11 @@ class DuckDBStore:
                 fx_glob = str(self.fx_dir / "*.parquet").replace("'", "''")
                 conn.execute(
                     f"CREATE OR REPLACE VIEW v_fx AS SELECT * FROM read_parquet('{fx_glob}')"
+                )
+            if watch_files:
+                w_glob = str(self.watchlist_dir / "*" / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_watchlist AS SELECT * FROM read_parquet('{w_glob}')"
                 )
 
     def read_all_bars(
@@ -353,6 +440,38 @@ def sync_universe(
             results[pair.symbol] = f"ok ({len(df)} fetched, {total} total)"
         except Exception as exc:  # noqa: BLE001
             results[pair.symbol] = f"ERROR: {exc}"
+
+    store.refresh_views()
+    return results
+
+
+def sync_watchlist(
+    store: DuckDBStore,
+    watchlist: WatchlistConfig,
+    providers: dict[str, object],
+    start_date: date,
+    end_date: date,
+    markets: set[str] | None = None,
+    full_refresh: bool = False,
+) -> dict[str, str]:
+    """Incrementally sync US/HK watchlist indices, macro barometers, sector ETFs, and leaders."""
+    results: dict[str, str] = {}
+    items = watchlist.filter_markets(markets)
+
+    for item in items:
+        inst = item.to_instrument()
+        provider = providers[item.provider]
+        latest = None if full_refresh else store.latest_watchlist_date(item.market, item.symbol)
+        fetch_start = compute_incremental_start(latest, start_date)
+        if fetch_start > end_date:
+            results[item.symbol] = "up-to-date"
+            continue
+        try:
+            df = provider.fetch_bars(inst, fetch_start, end_date)  # type: ignore[attr-defined]
+            total = store.upsert_watchlist_bars(item.market, item.symbol, df)
+            results[item.symbol] = f"ok ({len(df)} fetched, {total} total)"
+        except Exception as exc:  # noqa: BLE001
+            results[item.symbol] = f"ERROR: {exc}"
 
     store.refresh_views()
     return results

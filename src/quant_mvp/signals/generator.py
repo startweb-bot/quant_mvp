@@ -11,6 +11,7 @@ from quant_mvp.config import SettingsConfig, UniverseConfig, project_root
 from quant_mvp.data.models import MarketPanel, PortfolioState, QualityReport
 from quant_mvp.data.quality import run_quality_checks
 from quant_mvp.strategies import build_strategy
+from quant_mvp.strategies.macro_regime import MacroPanel, MacroRegimeOverlay
 from quant_mvp.strategies.risk import RiskOverlay
 
 
@@ -67,6 +68,7 @@ def generate_rebalance_signal(
     state: PortfolioState,
     as_of_utc: datetime | None = None,
     archive_dir: Path | None = None,
+    macro_panel: MacroPanel | None = None,
 ) -> tuple[SignalPayload, QualityReport]:
     """Run quality gate + causal strategy inference + delta calculation against portfolio state."""
     now_utc = datetime.now(UTC)
@@ -108,6 +110,14 @@ def generate_rebalance_signal(
     )
     overlay = RiskOverlay(settings.risk)
     risky_target = overlay.apply(raw_target, by_symbol)
+    if macro_panel is not None and settings.macro_regime.enabled:
+        macro_overlay = MacroRegimeOverlay(settings.macro_regime)
+        risky_target = macro_overlay.apply(
+            risky_target,
+            by_symbol,
+            as_of_utc=cutoff_utc,
+            macro_panel=macro_panel,
+        )
 
     # Park residual weight in cash proxy ETF
     target_weights = dict(risky_target)

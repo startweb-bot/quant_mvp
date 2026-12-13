@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, Field
+
+from quant_mvp.config import WatchAlertConfig, WatchItemConfig, WatchlistConfig, project_root
+
+
+class WatchQuoteRow(BaseModel):
+    symbol: str
+    name: str
+    market: str
+    category: str
+    last_date: str
+    last_close: float
+    ret_1d: float | None = None
+    ret_5d: float | None = None
+    ret_20d: float | None = None
+    ret_60d: float | None = None
+    vol_20d: float | None = None
+    pos_52w: float | None = None
+    vol_ratio_20d: float | None = None
+    trend_state: Literal["BULL", "NEUTRAL", "BEAR"] = "NEUTRAL"
+    ma60_cross: Literal["UP", "DOWN", "NONE"] = "NONE"
+
+
+class MarketAlert(BaseModel):
+    severity: Literal["HIGH", "MEDIUM", "INFO"]
+    symbol: str
+    market: str
+    category: str
+    message: str
+
+
+class MacroRegimeSnapshot(BaseModel):
+    vix_level: float | None = None
+    vix_ret_1d: float | None = None
+    vix_state: str = "UNKNOWN"
+    tnx_yield: float | None = None
+    tnx_change_20d_bps: float | None = None
+    dxy_level: float | None = None
+    dxy_ret_20d: float | None = None
+    credit_ratio: float | None = None
+    credit_state: str = "UNKNOWN"
+
+
+class MarketWatchDigest(BaseModel):
+    generated_at_utc: str
+    session: str
+    rows: list[WatchQuoteRow] = Field(default_factory=list)
+    macro: MacroRegimeSnapshot = Field(default_factory=MacroRegimeSnapshot)
+    alerts: list[MarketAlert] = Field(default_factory=list)
+    markdown_summary: str = ""
+
+
+def _safe_ret(series: pd.Series, lookback: int) -> float | None:
+    if len(series) <= lookback:
+        return None
+    prev = float(series.iloc[-1 - lookback])
+    curr = float(series.iloc[-1])
+    if prev <= 0 or not np.isfinite(prev) or not np.isfinite(curr):
+        return None
+    return curr / prev - 1.0
+
+
+def build_market_watch_digest(
+    bars_df: pd.DataFrame,
+    watchlist: WatchlistConfig,
+    alert_cfg: WatchAlertConfig,
+    session: Literal["all", "us", "hk"] = "all",
+    archive_dir: Path | None = None,
+) -> MarketWatchDigest:
+    """Compute daily US & HK market snapshot, macro regime status, and anomaly alerts."""
+    now_utc = datetime.now(UTC)
+    markets_filter = {"US"} if session == "us" else ({"HK"} if session == "hk" else None)
+    items: list[WatchItemConfig] = watchlist.filter_markets(markets_filter)
+
+    grouped: dict[str, pd.DataFrame] = {}
+    if not bars_df.empty:
+        for sym, grp in bars_df.groupby("symbol"):
+            grouped[str(sym)] = grp.sort_values("trade_date").drop_duplicates("trade_date", keep="last")
+
+    rows: list[WatchQuoteRow] = []
+    alerts: list[MarketAlert] = []
+
+    for item in items:
+        grp = grouped.get(item.symbol)
+        if grp is None or grp.empty:
+            continue
+
+        close_s = pd.to_numeric(grp["adj_close"], errors="coerce").dropna()
+        raw_close_s = pd.to_numeric(grp["close"], errors="coerce").dropna()
+        vol_s = pd.to_numeric(grp["volume"], errors="coerce").fillna(0.0)
+        if close_s.empty:
+            continue
+
+        last_dt = pd.Timestamp(grp["trade_date"].iloc[-1]).strftime("%Y-%m-%d")
+        last_close = float(raw_close_s.iloc[-1]) if not raw_close_s.empty else float(close_s.iloc[-1])
+
+        ret_1d = _safe_ret(close_s, 1)
+        ret_5d = _safe_ret(close_s, 5)
+        ret_20d = _safe_ret(close_s, 20)
+        ret_60d = _safe_ret(close_s, 60)
+
+        daily_ret = close_s.pct_change().dropna()
+        vol_20d = (
+            float(daily_ret.tail(20).std(ddof=1) * np.sqrt(252.0))
+            if len(daily_ret) >= 15
+            else None
+        )
+
+        # 52-week High-Low position (0.0 = 52w low, 1.0 = 52w high)
+        w252 = close_s.tail(252)
+        hi, lo = float(w252.max()), float(w252.min())
+        pos_52w = (float(close_s.iloc[-1]) - lo) / (hi - lo) if hi > lo else None
+
+        # Volume ratio vs 20d average (ignore zero-volume indices)
+        vol_ratio_20d: float | None = None
+        if len(vol_s) >= 21 and float(vol_s.iloc[-1]) > 0:
+            avg_vol = float(vol_s.iloc[-21:-1].mean())
+            if avg_vol > 0:
+                vol_ratio_20d = float(vol_s.iloc[-1]) / avg_vol
+
+        # Trend state & fresh MA60 cross
+        trend_state: Literal["BULL", "NEUTRAL", "BEAR"] = "NEUTRAL"
+        ma60_cross: Literal["UP", "DOWN", "NONE"] = "NONE"
+        if len(close_s) >= 60:
+            ma20 = float(close_s.tail(20).mean())
+            ma60 = float(close_s.tail(60).mean())
+            curr_adj = float(close_s.iloc[-1])
+            if curr_adj > ma20 and curr_adj > ma60:
+                trend_state = "BULL"
+            elif curr_adj < ma20 and curr_adj < ma60:
+                trend_state = "BEAR"
+
+            if len(close_s) >= 61:
+                prev_adj = float(close_s.iloc[-2])
+                prev_ma60 = float(close_s.iloc[-61:-1].mean())
+                if prev_adj <= prev_ma60 and curr_adj > ma60:
+                    ma60_cross = "UP"
+                elif prev_adj >= prev_ma60 and curr_adj < ma60:
+                    ma60_cross = "DOWN"
+
+        row = WatchQuoteRow(
+            symbol=item.symbol,
+            name=item.name,
+            market=item.market,
+            category=item.category,
+            last_date=last_dt,
+            last_close=last_close,
+            ret_1d=ret_1d,
+            ret_5d=ret_5d,
+            ret_20d=ret_20d,
+            ret_60d=ret_60d,
+            vol_20d=vol_20d,
+            pos_52w=pos_52w,
+            vol_ratio_20d=vol_ratio_20d,
+            trend_state=trend_state,
+            ma60_cross=ma60_cross,
+        )
+        rows.append(row)
+
+        # --- Anomaly alert evaluation ---
+        if item.category != "macro":
+            move_thresh = (
+                alert_cfg.index_move_pct
+                if item.category == "index"
+                else (alert_cfg.leader_move_pct if item.category == "leader" else alert_cfg.etf_move_pct)
+            )
+            if ret_1d is not None and abs(ret_1d) >= move_thresh:
+                direction = "大涨" if ret_1d > 0 else "大跌"
+                alerts.append(
+                    MarketAlert(
+                        severity="HIGH" if abs(ret_1d) >= move_thresh * 1.5 else "MEDIUM",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        message=f"{item.name} ({item.symbol}) 单日{direction} {ret_1d * 100:+.2f}%",
+                    )
+                )
+            if vol_ratio_20d is not None and vol_ratio_20d >= alert_cfg.volume_surge_ratio and ret_1d is not None and abs(ret_1d) >= 0.02:
+                alerts.append(
+                    MarketAlert(
+                        severity="MEDIUM",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        message=f"{item.symbol} 放量异动（量比 {vol_ratio_20d:.1f}x，涨跌 {ret_1d * 100:+.2f}%）",
+                    )
+                )
+            if ma60_cross == "UP":
+                alerts.append(
+                    MarketAlert(
+                        severity="INFO",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        message=f"{item.symbol} 向上突破 60 日均线",
+                    )
+                )
+            elif ma60_cross == "DOWN":
+                alerts.append(
+                    MarketAlert(
+                        severity="MEDIUM",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        message=f"{item.symbol} 跌破 60 日均线",
+                    )
+                )
+            if pos_52w is not None and pos_52w >= 0.99:
+                alerts.append(
+                    MarketAlert(
+                        severity="INFO",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        message=f"{item.symbol} 创 52 周新高",
+                    )
+                )
+            elif pos_52w is not None and pos_52w <= 0.01:
+                alerts.append(
+                    MarketAlert(
+                        severity="MEDIUM",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        message=f"{item.symbol} 创 52 周新低",
+                    )
+                )
+
+    macro = _compute_macro_snapshot(grouped, alert_cfg, alerts)
+    md = _render_markdown(now_utc, session, rows, macro, alerts)
+
+    digest = MarketWatchDigest(
+        generated_at_utc=now_utc.isoformat(),
+        session=session,
+        rows=rows,
+        macro=macro,
+        alerts=alerts,
+        markdown_summary=md,
+    )
+
+    out_dir = archive_dir or (project_root() / "reports" / "market_watch")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    day_tag = now_utc.strftime("%Y-%m-%d")
+    (out_dir / f"{day_tag}_{session}.md").write_text(md, encoding="utf-8")
+    (out_dir / f"{day_tag}_{session}.json").write_text(
+        json.dumps(digest.model_dump(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return digest
+
+
+def _compute_macro_snapshot(
+    grouped: dict[str, pd.DataFrame],
+    alert_cfg: WatchAlertConfig,
+    alerts: list[MarketAlert],
+) -> MacroRegimeSnapshot:
+    snap = MacroRegimeSnapshot()
+
+    vix_grp = grouped.get("^VIX")
+    if vix_grp is not None and not vix_grp.empty:
+        vix_s = pd.to_numeric(vix_grp["close"], errors="coerce").dropna()
+        if not vix_s.empty:
+            vix_val = float(vix_s.iloc[-1])
+            vix_r1 = _safe_ret(vix_s, 1)
+            snap.vix_level = vix_val
+            snap.vix_ret_1d = vix_r1
+            if vix_val >= alert_cfg.vix_stress:
+                snap.vix_state = "STRESS"
+                alerts.append(
+                    MarketAlert(
+                        severity="HIGH",
+                        symbol="^VIX",
+                        market="US",
+                        category="macro",
+                        message=f"恐慌指数 VIX 处于高压区 ({vix_val:.2f} >= {alert_cfg.vix_stress:.0f})",
+                    )
+                )
+            elif vix_val >= alert_cfg.vix_elevated:
+                snap.vix_state = "ELEVATED"
+            elif vix_val < 15.0:
+                snap.vix_state = "CALM"
+            else:
+                snap.vix_state = "NORMAL"
+
+            if vix_r1 is not None and vix_r1 >= alert_cfg.vix_1d_jump_pct:
+                alerts.append(
+                    MarketAlert(
+                        severity="HIGH",
+                        symbol="^VIX",
+                        market="US",
+                        category="macro",
+                        message=f"VIX 单日飙升 {vix_r1 * 100:+.1f}% 至 {vix_val:.2f}",
+                    )
+                )
+
+    tnx_grp = grouped.get("^TNX")
+    if tnx_grp is not None and not tnx_grp.empty:
+        tnx_s = pd.to_numeric(tnx_grp["close"], errors="coerce").dropna()
+        if not tnx_s.empty:
+            snap.tnx_yield = float(tnx_s.iloc[-1])
+            if len(tnx_s) > 20:
+                # ^TNX on Yahoo Finance is quoted in percentage points (e.g. 4.25 = 4.25%)
+                snap.tnx_change_20d_bps = (float(tnx_s.iloc[-1]) - float(tnx_s.iloc[-21])) * 100.0
+
+    dxy_grp = grouped.get("DX-Y.NYB")
+    if dxy_grp is not None and not dxy_grp.empty:
+        dxy_s = pd.to_numeric(dxy_grp["close"], errors="coerce").dropna()
+        if not dxy_s.empty:
+            snap.dxy_level = float(dxy_s.iloc[-1])
+            snap.dxy_ret_20d = _safe_ret(dxy_s, 20)
+
+    hyg_grp = grouped.get("HYG")
+    ief_grp = grouped.get("IEF")
+    if hyg_grp is not None and ief_grp is not None and not hyg_grp.empty and not ief_grp.empty:
+        h = hyg_grp.set_index("trade_date")["adj_close"].astype(float)
+        i = ief_grp.set_index("trade_date")["adj_close"].astype(float)
+        ratio = (h / i).dropna()
+        if len(ratio) >= 60:
+            curr_ratio = float(ratio.iloc[-1])
+            ma60_ratio = float(ratio.tail(60).mean())
+            snap.credit_ratio = curr_ratio
+            snap.credit_state = "RISK-ON" if curr_ratio >= ma60_ratio else "RISK-OFF"
+            if snap.credit_state == "RISK-OFF":
+                alerts.append(
+                    MarketAlert(
+                        severity="MEDIUM",
+                        symbol="HYG/IEF",
+                        market="US",
+                        category="macro",
+                        message=f"高收益债信用利差比 HYG/IEF ({curr_ratio:.4f}) 低于 60 日均线 ({ma60_ratio:.4f})，信用环境偏谨慎",
+                    )
+                )
+
+    return snap
+
+
+def _fmt_pct(v: float | None) -> str:
+    return f"{v * 100:+.2f}%" if v is not None else "N/A"
+
+
+def _render_markdown(
+    now_utc: datetime,
+    session: str,
+    rows: list[WatchQuoteRow],
+    macro: MacroRegimeSnapshot,
+    alerts: list[MarketAlert],
+) -> str:
+    title_map = {"all": "港股 & 美股每日行情监控简报", "us": "隔夜美股与宏观行情速览", "hk": "港股收盘行情速览"}
+    lines = [
+        f"### {title_map.get(session, '每日行情监控简报')}",
+        f"- **生成时间 (UTC)**: `{now_utc.strftime('%Y-%m-%d %H:%M UTC')}`",
+        "",
+        "#### 1. 宏观风险风向标",
+        (
+            f"- **VIX 恐慌指数**: `{f'{macro.vix_level:.2f}' if macro.vix_level is not None else 'N/A'}` "
+            f"({_fmt_pct(macro.vix_ret_1d)}) — 状态: **{macro.vix_state}**"
+        ),
+        (
+            f"- **美国 10Y 国债收益率 (^TNX)**: `{f'{macro.tnx_yield:.2f}%' if macro.tnx_yield is not None else 'N/A'}` "
+            f"(20日变动: `{f'{macro.tnx_change_20d_bps:+.0f} bps' if macro.tnx_change_20d_bps is not None else 'N/A'}`)"
+        ),
+        (
+            f"- **美元指数 (DXY)**: `{f'{macro.dxy_level:.2f}' if macro.dxy_level is not None else 'N/A'}` "
+            f"(20日: {_fmt_pct(macro.dxy_ret_20d)}) | **信用利差 (HYG/IEF)**: **{macro.credit_state}**"
+        ),
+    ]
+
+    if alerts:
+        lines.extend(["", f"#### 2. 异动预警 ({len(alerts)} 条)"])
+        sev_icon = {"HIGH": "🔴", "MEDIUM": "🟠", "INFO": "🔵"}
+        for a in alerts[:12]:
+            lines.append(f"- {sev_icon.get(a.severity, '•')} `[{a.market}]` {a.message}")
+    else:
+        lines.extend(["", "#### 2. 异动预警", "- 今日无显著价格/波动异动。"])
+
+    sections = [
+        ("index", "3. 美/港核心大盘指数"),
+        ("sector_etf", "4. 行业与信用 ETF"),
+        ("leader", "5. 港美龙头自选股"),
+    ]
+    for cat, heading in sections:
+        sub = [r for r in rows if r.category == cat]
+        if not sub:
+            continue
+        lines.extend(
+            [
+                "",
+                f"#### {heading}",
+                "| Symbol | 名称 | 市场 | 最新日期 | 收盘价 | 1日 | 5日 | 20日 | 60日 | 52W位置 | 趋势 |",
+                "| :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+            ]
+        )
+        for r in sub:
+            pos_str = f"{r.pos_52w * 100:.0f}%" if r.pos_52w is not None else "N/A"
+            lines.append(
+                f"| `{r.symbol}` | {r.name} | {r.market} | {r.last_date} | {r.last_close:,.2f} | "
+                f"{_fmt_pct(r.ret_1d)} | {_fmt_pct(r.ret_5d)} | {_fmt_pct(r.ret_20d)} | {_fmt_pct(r.ret_60d)} | "
+                f"{pos_str} | **{r.trend_state}** |"
+            )
+
+    return "\n".join(lines) + "\n"

@@ -10,7 +10,7 @@ from rich.table import Table
 
 from quant_mvp.backtest.engine import CrossMarketBacktester
 from quant_mvp.backtest.validation import run_parameter_plateau, run_walk_forward
-from quant_mvp.config import load_settings, load_universe
+from quant_mvp.config import load_settings, load_universe, load_watchlist
 from quant_mvp.data.providers.futu_provider import FutuProvider
 from quant_mvp.data.quality import run_quality_checks
 from quant_mvp.data.store import (
@@ -18,12 +18,15 @@ from quant_mvp.data.store import (
     build_default_providers,
     compute_incremental_start,
     sync_universe,
+    sync_watchlist,
 )
 from quant_mvp.execution.futu_broker import FutuBroker
 from quant_mvp.reporting.html_report import generate_backtest_report
 from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_portfolio_state
-from quant_mvp.signals.notifier import dispatch_notifications
+from quant_mvp.signals.notifier import dispatch_markdown, dispatch_notifications
 from quant_mvp.strategies import build_strategy
+from quant_mvp.strategies.macro_regime import MacroPanel
+from quant_mvp.watch.digest import build_market_watch_digest
 
 app = typer.Typer(
     name="quant",
@@ -92,21 +95,87 @@ def sync(
 
 
 @app.command()
+def watch(
+    sync_data: bool = typer.Option(False, "--sync", help="Incrementally sync US/HK watchlist bars before reporting."),
+    session: str = typer.Option("all", help="Market session focus: all | us | hk"),
+    start: str = typer.Option("2016-01-01", help="Start date when --sync is used for initial backfill."),
+    end: str | None = typer.Option(None, help="End date (YYYY-MM-DD); defaults to today."),
+    full: bool = typer.Option(False, help="Force full refresh when --sync is enabled."),
+    notify: bool = typer.Option(False, help="Push daily market digest to configured webhooks/SMTP."),
+    dry_run: bool = typer.Option(True, help="Preview digest without sending external notifications."),
+) -> None:
+    """Monitor daily US & Hong Kong indices, macro barometers (VIX/TNX/DXY/HYG), sector ETFs, and leaders."""
+    session_low = session.lower()
+    if session_low not in {"all", "us", "hk"}:
+        raise typer.BadParameter("session must be one of: all, us, hk")
+
+    settings = load_settings()
+    watchlist = load_watchlist()
+    store = DuckDBStore()
+
+    markets_filter = {"US"} if session_low == "us" else ({"HK"} if session_low == "hk" else None)
+    if sync_data:
+        start_dt = _parse_date(start) or date(2016, 1, 1)
+        end_dt = _parse_date(end) or datetime.now(UTC).date()
+        console.print(f"[bold blue]Syncing US/HK watchlist ({start_dt} → {end_dt}, session={session_low})...[/bold blue]")
+        providers = build_default_providers()
+        sync_res = sync_watchlist(
+            store=store,
+            watchlist=watchlist,
+            providers=providers,
+            start_date=start_dt,
+            end_date=end_dt,
+            markets=markets_filter,
+            full_refresh=full,
+        )
+        ok_count = sum(1 for v in sync_res.values() if not v.startswith("ERROR"))
+        err_items = [(k, v) for k, v in sync_res.items() if v.startswith("ERROR")]
+        console.print(f"[green]Watchlist synced: {ok_count}/{len(sync_res)} succeeded.[/green]")
+        for sym, err in err_items:
+            console.print(f"  [red]{sym}: {err}[/red]")
+
+    bars_df = store.read_watchlist_bars()
+    if bars_df.empty:
+        console.print("[red]No watchlist data in local store. Run `uv run quant watch --sync` first.[/red]")
+        raise typer.Exit(code=1)
+
+    digest = build_market_watch_digest(
+        bars_df=bars_df,
+        watchlist=watchlist,
+        alert_cfg=settings.watch_alerts,
+        session=session_low,  # type: ignore[arg-type]
+    )
+    console.print(Markdown(digest.markdown_summary))
+
+    title = f"Quant MVP 港美股每日行情 ({session_low.upper()})"
+    if notify:
+        res = dispatch_markdown(title=title, markdown_body=digest.markdown_summary, dry_run=False)
+        console.print(f"\n[bold]Watch Notification Dispatch:[/bold] {res}")
+    elif dry_run:
+        res = dispatch_markdown(title=title, markdown_body=digest.markdown_summary, dry_run=True)
+        console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
+
+
+@app.command()
 def backtest(
     strategy: str = typer.Option("dual_momentum", help="Strategy name: dual_momentum | trend_risk_parity"),
     start: str = typer.Option("2016-01-01", help="Backtest start date (YYYY-MM-DD)."),
     end: str | None = typer.Option(None, help="Backtest end date (YYYY-MM-DD)."),
     freq: str | None = typer.Option(None, help="Rebalance frequency override: D | W-FRI | ME"),
     base_currency: str | None = typer.Option(None, help="Override base currency: CNY | USD"),
+    macro: bool = typer.Option(False, help="Enable causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)."),
 ) -> None:
     """Run a single strategy backtest alongside Equal-Weight & 60/40 benchmarks and generate report."""
     universe = load_universe()
     settings = load_settings()
     if base_currency:
         settings.base_currency = base_currency  # type: ignore[assignment]
+    if macro:
+        settings.macro_regime.enabled = True
 
     store = DuckDBStore()
     panel = store.load_panel(universe=universe, base_currency=settings.base_currency)
+    macro_panel = MacroPanel.from_bars(store.read_watchlist_bars()) if settings.macro_regime.enabled else None
 
     start_dt = _parse_date(start)
     end_dt = _parse_date(end)
@@ -120,6 +189,8 @@ def backtest(
         start_date=start_dt,
         end_date=end_dt,
         rebalance_frequency=freq,
+        macro_panel=macro_panel,
+        strategy_name_override=f"{strategy}+macro" if settings.macro_regime.enabled else strategy,
     )
     ew_res = bt_bench.run(
         panel,
@@ -152,6 +223,7 @@ def compare(
     start: str = typer.Option("2016-01-01", help="Comparison start date (YYYY-MM-DD)."),
     end: str | None = typer.Option(None, help="Comparison end date (YYYY-MM-DD)."),
     base_currency: str | None = typer.Option(None, help="Override base currency: CNY | USD"),
+    macro: bool = typer.Option(False, help="Include MacroRegimeOverlay A/B rows (requires `quant watch --sync`)."),
 ) -> None:
     """Compare all built-in strategies and benchmarks side by side."""
     universe = load_universe()
@@ -169,28 +241,64 @@ def compare(
     bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
 
     results = [
-        bt.run(panel, build_strategy("dual_momentum", settings), start_date=start_dt, end_date=end_dt),
         bt.run(panel, build_strategy("trend_risk_parity", settings), start_date=start_dt, end_date=end_dt),
-        bt_bench.run(
-            panel,
-            build_strategy("benchmark_60_40", settings),
-            start_date=start_dt,
-            end_date=end_dt,
-            rebalance_frequency="ME",
-        ),
-        bt_bench.run(
-            panel,
-            build_strategy("benchmark_equal_weight", settings),
-            start_date=start_dt,
-            end_date=end_dt,
-            rebalance_frequency="ME",
-        ),
+        bt.run(panel, build_strategy("dual_momentum", settings), start_date=start_dt, end_date=end_dt),
     ]
+
+    if macro:
+        macro_panel = MacroPanel.from_bars(store.read_watchlist_bars())
+        if macro_panel.close.empty:
+            console.print("[yellow]Warning: --macro requested but watchlist macro data is empty. Run `quant watch --sync` first.[/yellow]")
+        else:
+            macro_settings = settings.model_copy(deep=True)
+            macro_settings.macro_regime.enabled = True
+            bt_macro = CrossMarketBacktester(settings=macro_settings, universe=universe, apply_risk_overlay=True)
+            results.insert(
+                0,
+                bt_macro.run(
+                    panel,
+                    build_strategy("trend_risk_parity", macro_settings),
+                    start_date=start_dt,
+                    end_date=end_dt,
+                    macro_panel=macro_panel,
+                    strategy_name_override="trend_risk_parity+macro",
+                ),
+            )
+            results.insert(
+                2,
+                bt_macro.run(
+                    panel,
+                    build_strategy("dual_momentum", macro_settings),
+                    start_date=start_dt,
+                    end_date=end_dt,
+                    macro_panel=macro_panel,
+                    strategy_name_override="dual_momentum+macro",
+                ),
+            )
+
+    results.extend(
+        [
+            bt_bench.run(
+                panel,
+                build_strategy("benchmark_60_40", settings),
+                start_date=start_dt,
+                end_date=end_dt,
+                rebalance_frequency="ME",
+            ),
+            bt_bench.run(
+                panel,
+                build_strategy("benchmark_equal_weight", settings),
+                start_date=start_dt,
+                end_date=end_dt,
+                rebalance_frequency="ME",
+            ),
+        ]
+    )
     _print_results_table(results)
     html_path, md_path = generate_backtest_report(
         results=results,
         universe_by_symbol=universe.by_symbol(),
-        report_name="compare_all",
+        report_name="compare_macro" if macro else "compare_all",
     )
     console.print(f"\n[green]HTML Report:[/green] {html_path}")
     console.print(f"[green]Markdown Summary:[/green] {md_path}")
@@ -272,12 +380,16 @@ def signal(
     notify: bool = typer.Option(False, help="Dispatch signal to configured webhooks/SMTP."),
     dry_run: bool = typer.Option(True, help="Preview signal without calling external webhooks."),
     state_file: Path | None = typer.Option(None, help="Path to portfolio_state.json."),
+    macro: bool = typer.Option(False, help="Enable causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)."),
 ) -> None:
     """Generate latest daily/weekly rebalance signal and optionally push notifications."""
     universe = load_universe()
     settings = load_settings()
+    if macro:
+        settings.macro_regime.enabled = True
     store = DuckDBStore()
     panel = store.load_panel(universe=universe, base_currency=settings.base_currency)
+    macro_panel = MacroPanel.from_bars(store.read_watchlist_bars()) if settings.macro_regime.enabled else None
     state = load_or_init_portfolio_state(settings, state_path=state_file)
 
     payload, _ = generate_rebalance_signal(
@@ -286,6 +398,7 @@ def signal(
         universe=universe,
         strategy_name=strategy,
         state=state,
+        macro_panel=macro_panel,
     )
     console.print(Markdown(payload.markdown_summary))
 

@@ -61,6 +61,68 @@ class UniverseConfig(BaseModel):
         return [inst for inst in self.instruments if not inst.is_cash_proxy]
 
 
+class WatchItemConfig(BaseModel):
+    symbol: str
+    provider_symbol: str
+    name: str
+    provider: Literal["yfinance", "akshare", "futu"] = "yfinance"
+    market: Literal["US", "HK", "CN"]
+    currency: Literal["USD", "HKD", "CNY"]
+    category: Literal["index", "macro", "sector_etf", "leader"] = "sector_etf"
+    close_tz: str
+    close_time: str = "16:00"
+
+    def to_instrument(self) -> InstrumentConfig:
+        return InstrumentConfig(
+            symbol=self.symbol,
+            provider_symbol=self.provider_symbol,
+            name=self.name,
+            provider=self.provider,
+            market=self.market,
+            currency=self.currency,
+            sleeve=self.category,
+            is_cash_proxy=False,
+            close_tz=self.close_tz,
+            close_time=self.close_time,
+        )
+
+
+class WatchlistConfig(BaseModel):
+    items: list[WatchItemConfig] = Field(default_factory=list)
+
+    def by_symbol(self) -> dict[str, WatchItemConfig]:
+        return {item.symbol: item for item in self.items}
+
+    def filter_markets(self, markets: set[str] | None = None) -> list[WatchItemConfig]:
+        if not markets:
+            return list(self.items)
+        return [item for item in self.items if item.market in markets or item.category == "macro"]
+
+
+class WatchAlertConfig(BaseModel):
+    index_move_pct: float = 0.02
+    etf_move_pct: float = 0.03
+    leader_move_pct: float = 0.05
+    vix_elevated: float = 22.0
+    vix_stress: float = 30.0
+    vix_1d_jump_pct: float = 0.15
+    volume_surge_ratio: float = 2.0
+
+
+class MacroRegimeConfig(BaseModel):
+    enabled: bool = False
+    vix_caution: float = 25.0
+    vix_stress: float = 32.0
+    vix_caution_scale: float = 0.75
+    vix_stress_scale: float = 0.45
+    credit_ma_window: int = 60
+    credit_risk_off_scale: float = 0.80
+    tnx_lookback_days: int = 20
+    tnx_shock_bps: float = 50.0  # +0.50% jump in 10Y yield over 20d trims US long bonds
+    tnx_bond_scale: float = 0.50
+    min_risky_scale: float = 0.35
+
+
 class MarketCostConfig(BaseModel):
     commission_bps: float = 2.0
     slippage_bps: float = 3.0
@@ -163,6 +225,8 @@ class SettingsConfig(BaseModel):
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
     futu: FutuConfig = Field(default_factory=FutuConfig)
     execution_guards: ExecutionGuardConfig = Field(default_factory=ExecutionGuardConfig)
+    watch_alerts: WatchAlertConfig = Field(default_factory=WatchAlertConfig)
+    macro_regime: MacroRegimeConfig = Field(default_factory=MacroRegimeConfig)
 
     def default_cash_symbol(self) -> str:
         return self.cash_symbol.get(self.base_currency, "BIL")
@@ -184,3 +248,10 @@ def load_settings(path: Path | None = None) -> SettingsConfig:
     with cfg_path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     return SettingsConfig.model_validate(raw)
+
+
+def load_watchlist(path: Path | None = None) -> WatchlistConfig:
+    cfg_path = path or (project_root() / "config" / "watchlist.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return WatchlistConfig.model_validate(raw)

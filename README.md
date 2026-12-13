@@ -18,7 +18,22 @@ uv run quant compare --start 2016-01-01
 uv run quant validate --strategy dual_momentum --start 2016-01-01
 
 # 5. Generate latest rebalance signal (dry-run preview)
-uv run quant signal --strategy dual_momentum --dry-run
+uv run quant signal --strategy trend_risk_parity --dry-run
+
+# 6. Sync & view daily US/HK market digest (indices, VIX/TNX/HYG macro, sector ETFs, megacap leaders)
+uv run quant watch --sync --session all --dry-run
+
+# 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
+uv run quant compare --start 2016-01-01 --macro
+```
+
+## Daily Scheduled Market Watch (macOS `launchd`)
+
+Two daily schedules (08:30 overnight US + macro + HK digest, and 16:30 HK close digest) plus the weekly signal job can be installed with one command:
+
+```bash
+chmod +x scripts/install_launchd.sh
+./scripts/install_launchd.sh install   # or uninstall / status
 ```
 
 ## Key Engineering Guarantees

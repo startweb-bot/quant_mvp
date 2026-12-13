@@ -57,15 +57,15 @@ def build_telegram_payload(chat_id: str, markdown_body: str) -> dict[str, object
     }
 
 
-def dispatch_notifications(
-    signal: SignalPayload,
+def dispatch_markdown(
+    title: str,
+    markdown_body: str,
     dry_run: bool = False,
     http_client: httpx.Client | None = None,
 ) -> dict[str, str]:
-    """Send signal summary to any configured webhook/SMTP channels loaded from environment."""
+    """Send any Markdown report/alert to configured webhook/SMTP channels loaded from environment."""
     load_dotenv()
-    title = f"Quant MVP Signal ({signal.strategy_name})"
-    body = signal.markdown_summary
+    body = markdown_body
     results: dict[str, str] = {}
 
     feishu_url = os.getenv("FEISHU_WEBHOOK_URL", "").strip()
@@ -124,6 +124,20 @@ def dispatch_notifications(
     if not results:
         results["console"] = "no external webhooks configured in .env"
     return results
+
+
+def dispatch_notifications(
+    signal: SignalPayload,
+    dry_run: bool = False,
+    http_client: httpx.Client | None = None,
+) -> dict[str, str]:
+    """Send signal summary to any configured webhook/SMTP channels loaded from environment."""
+    return dispatch_markdown(
+        title=f"Quant MVP Signal ({signal.strategy_name})",
+        markdown_body=signal.markdown_summary,
+        dry_run=dry_run,
+        http_client=http_client,
+    )
 
 
 def _send_smtp_email(

@@ -72,3 +72,25 @@ execution_guards:
   max_total_turnover_pct: 0.50
   max_orders_per_run: 12
   min_order_notional_base: 2000.0
+
+watch_alerts:
+  index_move_pct: 0.02           # Alert on >= 2% 1d index move
+  etf_move_pct: 0.03             # Alert on >= 3% 1d sector ETF move
+  leader_move_pct: 0.05          # Alert on >= 5% 1d megacap leader move
+  vix_elevated: 22.0
+  vix_stress: 30.0
+  vix_1d_jump_pct: 0.15
+  volume_surge_ratio: 2.0
+
+macro_regime:
+  enabled: false                 # Toggle true or pass --macro on CLI to apply causal macro overlay
+  vix_caution: 25.0
+  vix_stress: 32.0
+  vix_caution_scale: 0.75
+  vix_stress_scale: 0.45
+  credit_ma_window: 60           # HYG / IEF ratio below 60d MA -> credit risk-off
+  credit_risk_off_scale: 0.80
+  tnx_lookback_days: 20
+  tnx_shock_bps: 50.0            # +50bps 20d jump in US 10Y yield -> trim US long bonds
+  tnx_bond_scale: 0.50
+  min_risky_scale: 0.35

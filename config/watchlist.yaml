@@ -1,0 +1,280 @@
+# Daily US & Hong Kong market watchlist, macro barometers, sector ETFs, and megacap leaders.
+# Stored separately in data/parquet/watchlist/ (DuckDB view: v_watchlist) so daily monitoring
+# never pollutes the core tradable ETF universe in config/universe.yaml.
+
+items:
+  # --- US Core Indices ---
+  - symbol: "^GSPC"
+    provider_symbol: "^GSPC"
+    name: S&P 500 Index
+    provider: yfinance
+    market: US
+    currency: USD
+    category: index
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: "^NDX"
+    provider_symbol: "^NDX"
+    name: Nasdaq 100 Index
+    provider: yfinance
+    market: US
+    currency: USD
+    category: index
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: "^DJI"
+    provider_symbol: "^DJI"
+    name: Dow Jones Industrial Average
+    provider: yfinance
+    market: US
+    currency: USD
+    category: index
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  # --- HK Core Indices ---
+  - symbol: "^HSI"
+    provider_symbol: "^HSI"
+    name: Hang Seng Index (恒生指数)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: index
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "3033.HK"
+    provider_symbol: "3033.HK"
+    name: Hang Seng TECH ETF (恒生科技)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: index
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  # --- Macro Risk & Rates Barometers ---
+  - symbol: "^VIX"
+    provider_symbol: "^VIX"
+    name: CBOE VIX Volatility Index
+    provider: yfinance
+    market: US
+    currency: USD
+    category: macro
+    close_tz: America/New_York
+    close_time: "16:15"
+
+  - symbol: "^TNX"
+    provider_symbol: "^TNX"
+    name: US 10Y Treasury Yield (%)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: macro
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: "DX-Y.NYB"
+    provider_symbol: "DX-Y.NYB"
+    name: US Dollar Index (DXY)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: macro
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  # --- Sector, Credit & Cross-Border ETFs ---
+  - symbol: HYG
+    provider_symbol: HYG
+    name: iShares High Yield Corp Bond ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: IEF
+    provider_symbol: IEF
+    name: iShares 7-10Y Treasury ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: SMH
+    provider_symbol: SMH
+    name: VanEck Semiconductor ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: KWEB
+    provider_symbol: KWEB
+    name: KraneShares China Internet ETF
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLK
+    provider_symbol: XLK
+    name: Technology Select Sector SPDR
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLF
+    provider_symbol: XLF
+    name: Financial Select Sector SPDR
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLE
+    provider_symbol: XLE
+    name: Energy Select Sector SPDR
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: 2800.HK
+    provider_symbol: 2800.HK
+    name: Tracker Fund of HK (盈富基金)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: sector_etf
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  # --- US Megacap Leaders ---
+  - symbol: NVDA
+    provider_symbol: NVDA
+    name: NVIDIA Corp
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: AAPL
+    provider_symbol: AAPL
+    name: Apple Inc
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: MSFT
+    provider_symbol: MSFT
+    name: Microsoft Corp
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: GOOGL
+    provider_symbol: GOOGL
+    name: Alphabet Inc
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: AMZN
+    provider_symbol: AMZN
+    name: Amazon.com Inc
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: META
+    provider_symbol: META
+    name: Meta Platforms Inc
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: TSLA
+    provider_symbol: TSLA
+    name: Tesla Inc
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  # --- HK Tech Leaders ---
+  - symbol: "0700.HK"
+    provider_symbol: "0700.HK"
+    name: 腾讯控股 (Tencent)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "9988.HK"
+    provider_symbol: "9988.HK"
+    name: 阿里巴巴-W (Alibaba)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "3690.HK"
+    provider_symbol: "3690.HK"
+    name: 美团-W (Meituan)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "1810.HK"
+    provider_symbol: "1810.HK"
+    name: 小米集团-W (Xiaomi)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"

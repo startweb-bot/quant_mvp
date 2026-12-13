@@ -8,6 +8,7 @@ import pandas as pd
 from quant_mvp.config import SettingsConfig, UniverseConfig
 from quant_mvp.data.models import MarketPanel
 from quant_mvp.strategies.base import Strategy
+from quant_mvp.strategies.macro_regime import MacroPanel, MacroRegimeOverlay
 from quant_mvp.strategies.risk import RiskOverlay
 
 from .metrics import (
@@ -78,6 +79,7 @@ class CrossMarketBacktester:
         self.by_symbol = universe.by_symbol()
         self.apply_risk_overlay = apply_risk_overlay
         self.risk_overlay = RiskOverlay(settings.risk)
+        self.macro_overlay = MacroRegimeOverlay(settings.macro_regime)
 
     def run(
         self,
@@ -86,6 +88,8 @@ class CrossMarketBacktester:
         start_date: date | None = None,
         end_date: date | None = None,
         rebalance_frequency: str | None = None,
+        macro_panel: MacroPanel | None = None,
+        strategy_name_override: str | None = None,
     ) -> BacktestResult:
         dates = panel.dates
         if start_date is not None:
@@ -294,6 +298,13 @@ class CrossMarketBacktester:
                         self.by_symbol,
                         current_drawdown=curr_dd,
                     )
+                    if macro_panel is not None and self.settings.macro_regime.enabled:
+                        risky_target = self.macro_overlay.apply(
+                            risky_target,
+                            self.by_symbol,
+                            as_of_utc=decision_utc,
+                            macro_panel=macro_panel,
+                        )
                 else:
                     risky_target = {k: v for k, v in raw_target.items() if v > 1e-6}
 
@@ -323,7 +334,8 @@ class CrossMarketBacktester:
 
             prev_dt = dt
 
-        nav_series = pd.Series(nav_records, index=sim_dates, name=strategy.name, dtype=float)
+        display_name = strategy_name_override or strategy.name
+        nav_series = pd.Series(nav_records, index=sim_dates, name=display_name, dtype=float)
         dd_series = compute_drawdown_series(nav_series)
         weights_df = pd.DataFrame(weight_rows, index=sim_dates)
         trades_df = pd.DataFrame([t.__dict__ for t in trade_records])
@@ -331,7 +343,7 @@ class CrossMarketBacktester:
         contrib = market_attribution(weights_df.drop(columns=["_CASH"], errors="ignore"), adj_close_base, self.by_symbol)
 
         return BacktestResult(
-            strategy_name=strategy.name,
+            strategy_name=display_name,
             base_currency=panel.base_currency,
             nav=nav_series,
             drawdown=dd_series,
@@ -340,7 +352,11 @@ class CrossMarketBacktester:
             metrics=metrics,
             market_contrib=contrib,
             fx_return_contrib=float(fx_contrib_total),
-            metadata={"rebalance_frequency": freq, "apply_risk_overlay": self.apply_risk_overlay},
+            metadata={
+                "rebalance_frequency": freq,
+                "apply_risk_overlay": self.apply_risk_overlay,
+                "macro_overlay_enabled": bool(macro_panel is not None and self.settings.macro_regime.enabled),
+            },
         )
 
     def _cost_rate(self, symbol: str) -> float:
