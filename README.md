@@ -25,6 +25,11 @@ uv run quant watch --sync --session all --dry-run
 
 # 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
 uv run quant compare --start 2016-01-01 --macro
+
+# 8. Build & open the unified interactive HTML Report Portal (backtests + US/HK watch + signals + factors + archives)
+uv run quant dashboard --open
+# Or serve locally over HTTP:
+uv run quant dashboard --serve --port 8765 --open
 ```
 
 ## Daily Scheduled Market Watch (macOS `launchd`)

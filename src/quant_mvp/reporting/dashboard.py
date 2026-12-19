@@ -1,0 +1,924 @@
+from __future__ import annotations
+
+import html
+import json
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+from quant_mvp.backtest.engine import BacktestResult, CrossMarketBacktester
+from quant_mvp.config import SettingsConfig, UniverseConfig, WatchlistConfig, project_root
+from quant_mvp.data.store import DuckDBStore
+from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_portfolio_state
+from quant_mvp.strategies import build_strategy
+from quant_mvp.strategies.macro_regime import MacroPanel
+from quant_mvp.watch.digest import MarketWatchDigest, build_market_watch_digest
+
+
+def _fmt_pct(v: float | None, signed: bool = False) -> str:
+    if v is None or not np.isfinite(v):
+        return "N/A"
+    return f"{v * 100:+.2f}%" if signed else f"{v * 100:.2f}%"
+
+
+def _compute_factor_correlations(
+    store: DuckDBStore,
+    bars_df: pd.DataFrame,
+    watch_df: pd.DataFrame,
+) -> dict[str, dict[str, Any]]:
+    """Compute 10Y and recent 3Y weekly return correlations for US & HK indices vs macro factors."""
+    targets = ["^GSPC", "^NDX", "^HSI", "3033.HK"]
+    factor_defs = [
+        ("^VIX_diff", "VIX 变动 (^VIX)"),
+        ("HYG_IEF", "信用利差 (HYG/IEF)"),
+        ("510300.SH", "A股联动 (510300.SH)"),
+        ("USDCNY", "人民币汇率 (USDCNY)"),
+        ("DX-Y.NYB", "美元指数 (DXY)"),
+        ("^GSPC", "标普 500 (^GSPC)"),
+        ("^TNX_diff", "10Y 美债变动 (^TNX)"),
+        ("GLD", "黄金 (GLD)"),
+    ]
+
+    series_map: dict[str, pd.Series] = {}
+    for df in [bars_df, watch_df]:
+        if df.empty:
+            continue
+        for sym, grp in df.groupby("symbol"):
+            sym_s = str(sym)
+            s = (
+                grp.sort_values("trade_date")
+                .drop_duplicates("trade_date", keep="last")
+                .set_index("trade_date")["adj_close"]
+                .astype(float)
+            )
+            if sym_s not in series_map or (not s.empty and s.index.max() >= series_map[sym_s].index.max()):
+                series_map[sym_s] = s
+
+    fx_df = store.read_all_fx()
+    if not fx_df.empty:
+        for sym, grp in fx_df.groupby("symbol"):
+            series_map[str(sym)] = (
+                grp.sort_values("trade_date")
+                .drop_duplicates("trade_date", keep="last")
+                .set_index("trade_date")["rate"]
+                .astype(float)
+            )
+
+    if not series_map:
+        return {}
+
+    panel = pd.DataFrame(series_map).sort_index().ffill()
+    if "HYG" in panel.columns and "IEF" in panel.columns:
+        panel["HYG_IEF"] = panel["HYG"] / panel["IEF"]
+
+    wk = panel.resample("W-FRI").last()
+    wk_ret = wk.pct_change()
+    if "^TNX" in wk.columns:
+        wk_ret["^TNX_diff"] = wk["^TNX"].diff()
+    if "^VIX" in wk.columns:
+        wk_ret["^VIX_diff"] = wk["^VIX"].diff()
+
+    avail_targets = [t for t in targets if t in wk_ret.columns]
+    if not avail_targets:
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    for label, sub_df in [("all", wk_ret), ("recent_3y", wk_ret.tail(156))]:
+        rows = []
+        for f_key, f_name in factor_defs:
+            if f_key not in sub_df.columns:
+                continue
+            vals = []
+            for t in avail_targets:
+                pair = sub_df[[f_key, t]].dropna()
+                c = float(pair.iloc[:, 0].corr(pair.iloc[:, 1])) if len(pair) >= 12 else None
+                vals.append(round(c, 3) if c is not None and np.isfinite(c) else None)
+            rows.append({"factor": f_name, "values": vals})
+        out[label] = {"targets": avail_targets, "rows": rows}
+    return out
+
+
+def _compute_conditional_stats(watch_df: pd.DataFrame) -> list[dict[str, Any]]:
+    """Compute historical conditional forward-return distributions for US & HK drawdown regimes."""
+    if watch_df.empty:
+        return []
+    piv = watch_df.pivot_table(index="trade_date", columns="symbol", values="adj_close", aggfunc="last").sort_index().ffill()
+    raw = watch_df.pivot_table(index="trade_date", columns="symbol", values="close", aggfunc="last").sort_index().ffill()
+
+    stats: list[dict[str, Any]] = []
+    specs: list[tuple[str, str, pd.Series, pd.Series]] = []
+
+    if {"^GSPC", "^VIX", "HYG", "IEF"}.issubset(piv.columns):
+        sp = piv["^GSPC"]
+        vix = raw["^VIX"]
+        ratio = piv["HYG"] / piv["IEF"]
+        cond = (sp < sp.rolling(60).mean()) & (sp < sp.rolling(200).mean()) & (vix >= 20) & (ratio < ratio.rolling(60).mean())
+        specs.append(("标普 500 (^GSPC)", "破 MA60 & MA200 + VIX≥20 + HYG/IEF Risk-Off", sp, cond))
+
+    if "^NDX" in piv.columns:
+        ndx = piv["^NDX"]
+        cond = ((ndx / ndx.rolling(252).max() - 1.0) <= -0.12) & (ndx < ndx.rolling(200).mean())
+        specs.append(("纳指 100 (^NDX)", "距 52W 高点回撤 ≥12% 且低于 MA200", ndx, cond))
+
+    if "^HSI" in piv.columns:
+        hsi = piv["^HSI"]
+        cond = ((hsi / hsi.rolling(252).max() - 1.0) <= -0.18) & (hsi < hsi.rolling(200).mean())
+        specs.append(("恒生指数 (^HSI)", "距 52W 高点回撤 ≥18% 且低于 MA200", hsi, cond))
+
+    for name, rule, price_s, cond in specs:
+        for horizon in [20, 60, 120]:
+            fwd = price_s.shift(-horizon) / price_s - 1.0
+            sub = fwd[cond].dropna()
+            if len(sub) < 5:
+                continue
+            stats.append(
+                {
+                    "name": name,
+                    "rule": rule,
+                    "horizon": f"+{horizon}日",
+                    "samples": int(len(sub)),
+                    "win_rate": round(float((sub > 0).mean() * 100.0), 1),
+                    "median": round(float(sub.median() * 100.0), 2),
+                    "p25": round(float(sub.quantile(0.25) * 100.0), 2),
+                    "p75": round(float(sub.quantile(0.75) * 100.0), 2),
+                }
+            )
+    return stats
+
+
+def _scan_report_archives(reports_root: Path) -> list[dict[str, str]]:
+    """Discover previously generated HTML reports, market watch digests, and execution logs."""
+    items: list[dict[str, str]] = []
+    if not reports_root.exists():
+        return items
+
+    for html_file in sorted(reports_root.glob("*/report.html"), reverse=True):
+        folder = html_file.parent.name
+        if folder == "dashboard":
+            continue
+        rel = f"../{folder}/report.html"
+        md_rel = f"../{folder}/summary.md" if (html_file.parent / "summary.md").exists() else ""
+        items.append({"type": "回测/验证报告", "name": folder, "href": rel, "secondary_href": md_rel})
+
+    watch_dir = reports_root / "market_watch"
+    if watch_dir.exists():
+        for md_file in sorted(watch_dir.glob("*.md"), reverse=True)[:15]:
+            items.append(
+                {
+                    "type": "港美行情日报",
+                    "name": md_file.stem,
+                    "href": f"../market_watch/{md_file.name}",
+                    "secondary_href": "",
+                }
+            )
+
+    sig_dir = reports_root / "signals"
+    if sig_dir.exists():
+        for j_file in sorted(sig_dir.glob("*.json"), reverse=True)[:10]:
+            items.append(
+                {
+                    "type": "调仓信号存档",
+                    "name": j_file.stem,
+                    "href": f"../signals/{j_file.name}",
+                    "secondary_href": "",
+                }
+            )
+
+    exec_dir = reports_root / "executions"
+    if exec_dir.exists():
+        for j_file in sorted(exec_dir.glob("*.json"), reverse=True)[:10]:
+            items.append(
+                {
+                    "type": "富途执行审计",
+                    "name": j_file.stem,
+                    "href": f"../executions/{j_file.name}",
+                    "secondary_href": "",
+                }
+            )
+    return items
+
+
+def _build_plotly_nav_html(results: list[BacktestResult]) -> str:
+    primary = results[0]
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.07,
+        row_heights=[0.68, 0.32],
+        subplot_titles=(
+            f"Normalized NAV ({primary.base_currency} Base · T-Close → T+1 Open)",
+            "Underwater Drawdown (%)",
+        ),
+    )
+    palette = ["#2563eb", "#0891b2", "#7c3aed", "#d97706", "#64748b", "#059669"]
+    for idx, res in enumerate(results):
+        color = palette[idx % len(palette)]
+        norm = res.nav / float(res.nav.iloc[0])
+        fig.add_trace(
+            go.Scatter(
+                x=norm.index,
+                y=norm.values,
+                name=res.strategy_name,
+                mode="lines",
+                line={"width": 2.6 if idx == 0 else 1.7, "color": color},
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=res.drawdown.index,
+                y=res.drawdown.values * 100.0,
+                name=f"{res.strategy_name} DD",
+                mode="lines",
+                fill="tozeroy" if idx == 0 else None,
+                line={"width": 1.4, "color": color},
+                showlegend=False,
+            ),
+            row=2,
+            col=1,
+        )
+
+    fig.update_layout(
+        height=540,
+        margin={"l": 50, "r": 20, "t": 55, "b": 30},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.05, "x": 0},
+        updatemenus=[
+            {
+                "type": "buttons",
+                "direction": "left",
+                "x": 1.0,
+                "y": 1.13,
+                "xanchor": "right",
+                "buttons": [
+                    {"label": "Linear", "method": "relayout", "args": [{"yaxis.type": "linear"}]},
+                    {"label": "Log", "method": "relayout", "args": [{"yaxis.type": "log"}]},
+                ],
+            }
+        ],
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    fig.update_yaxes(title_text="Growth of 1.0", row=1, col=1)
+    fig.update_yaxes(title_text="Drawdown (%)", row=2, col=1)
+    return fig.to_html(full_html=False, include_plotlyjs=True)
+
+
+def _build_plotly_exposure_html(
+    primary: BacktestResult,
+    universe: UniverseConfig,
+) -> str:
+    by_sym = universe.by_symbol()
+    groups: dict[str, pd.Series] = {}
+    for col in primary.weights.columns:
+        if col == "_CASH":
+            key = "CASH"
+        else:
+            inst = by_sym.get(col)
+            key = "CASH" if (inst and inst.is_cash_proxy) else (inst.market if inst else "OTHER")
+        groups[key] = primary.weights[col].copy() if key not in groups else (groups[key] + primary.weights[col])
+
+    ordered = [k for k in ["US", "CN", "HK", "CASH", "OTHER"] if k in groups]
+    colors = {"US": "#2563eb", "CN": "#ef4444", "HK": "#f59e0b", "CASH": "#94a3b8", "OTHER": "#8b5cf6"}
+
+    fig = go.Figure()
+    for k in ordered:
+        fig.add_trace(
+            go.Scatter(
+                x=primary.weights.index,
+                y=groups[k].values * 100.0,
+                name=k,
+                stackgroup="one",
+                mode="none",
+                fillcolor=colors.get(k, "#64748b"),
+            )
+        )
+    fig.update_layout(
+        title=f"Dynamic Market Exposure (%) — {primary.strategy_name}",
+        height=300,
+        margin={"l": 50, "r": 20, "t": 45, "b": 30},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        yaxis={"range": [0, 105], "title": "Weight (%)", "gridcolor": "rgba(148,163,184,0.18)"},
+        xaxis={"gridcolor": "rgba(148,163,184,0.18)"},
+    )
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
+def build_dashboard_report(
+    store: DuckDBStore,
+    settings: SettingsConfig,
+    universe: UniverseConfig,
+    watchlist: WatchlistConfig | None = None,
+    start_date: date | None = date(2016, 1, 1),
+    end_date: date | None = None,
+    include_macro: bool = True,
+    output_dir: Path | None = None,
+    reports_root: Path | None = None,
+    state_path: Path | None = None,
+) -> Path:
+    """Build a unified, self-contained interactive HTML report portal in reports/dashboard/index.html."""
+    panel = store.load_panel(universe=universe, base_currency=settings.base_currency)
+    bars_df = store.read_all_bars()
+    watch_df = store.read_watchlist_bars()
+    macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
+
+    bt = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=True)
+    bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
+
+    results: list[BacktestResult] = [
+        bt.run(panel, build_strategy("trend_risk_parity", settings), start_date=start_date, end_date=end_date),
+        bt.run(panel, build_strategy("dual_momentum", settings), start_date=start_date, end_date=end_date),
+    ]
+    if include_macro and macro_panel is not None and not macro_panel.close.empty:
+        ms = settings.model_copy(deep=True)
+        ms.macro_regime.enabled = True
+        bt_m = CrossMarketBacktester(settings=ms, universe=universe, apply_risk_overlay=True)
+        results.insert(
+            1,
+            bt_m.run(
+                panel,
+                build_strategy("trend_risk_parity", ms),
+                start_date=start_date,
+                end_date=end_date,
+                macro_panel=macro_panel,
+                strategy_name_override="trend_risk_parity+macro",
+            ),
+        )
+        results.insert(
+            3,
+            bt_m.run(
+                panel,
+                build_strategy("dual_momentum", ms),
+                start_date=start_date,
+                end_date=end_date,
+                macro_panel=macro_panel,
+                strategy_name_override="dual_momentum+macro",
+            ),
+        )
+
+    results.extend(
+        [
+            bt_bench.run(panel, build_strategy("benchmark_60_40", settings), start_date=start_date, end_date=end_date, rebalance_frequency="ME"),
+            bt_bench.run(panel, build_strategy("benchmark_equal_weight", settings), start_date=start_date, end_date=end_date, rebalance_frequency="ME"),
+        ]
+    )
+
+    # Latest rebalance signals & holdings
+    state = load_or_init_portfolio_state(settings, state_path=state_path)
+    out_dir = output_dir or (project_root() / "reports" / "dashboard")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sig_tmp = out_dir / "_signal_cache"
+
+    signal_cards: dict[str, dict[str, Any]] = {}
+    for label, strat_name, use_macro in [
+        ("trend_risk_parity", "trend_risk_parity", False),
+        ("trend_risk_parity+macro", "trend_risk_parity", True),
+        ("dual_momentum", "dual_momentum", False),
+    ]:
+        if use_macro and (macro_panel is None or macro_panel.close.empty):
+            continue
+        s_copy = settings.model_copy(deep=True)
+        s_copy.macro_regime.enabled = use_macro
+        payload, _ = generate_rebalance_signal(
+            panel=panel,
+            settings=s_copy,
+            universe=universe,
+            strategy_name=strat_name,
+            state=state,
+            archive_dir=sig_tmp,
+            macro_panel=macro_panel if use_macro else None,
+        )
+        signal_cards[label] = {
+            "actions": [a.model_dump() for a in payload.actions],
+            "warnings": payload.quality_warnings,
+        }
+
+    # Latest US/HK market watch digest (without overwriting reports/market_watch if read-only)
+    digest: MarketWatchDigest | None = None
+    if watchlist is not None and not watch_df.empty:
+        digest = build_market_watch_digest(
+            bars_df=watch_df,
+            watchlist=watchlist,
+            alert_cfg=settings.watch_alerts,
+            session="all",
+            archive_dir=sig_tmp,
+        )
+
+    corr_data = _compute_factor_correlations(store, bars_df, watch_df)
+    cond_stats = _compute_conditional_stats(watch_df)
+    archives = _scan_report_archives(reports_root or (project_root() / "reports"))
+
+    # Plotly HTML snippets
+    nav_plot_html = _build_plotly_nav_html(results)
+    exp_plot_html = _build_plotly_exposure_html(results[0], universe)
+
+    # Serialize dynamic data for client-side tab controls
+    primary_m = results[0].metrics
+    kpi_rows_html = []
+    for idx, res in enumerate(results):
+        m = res.metrics
+        hl = " class='highlight-row'" if idx == 0 else ""
+        kpi_rows_html.append(
+            f"<tr{hl}>"
+            f"<td><b>{html.escape(res.strategy_name)}</b></td>"
+            f"<td>{m.start_date} → {m.end_date}</td>"
+            f"<td>{_fmt_pct(m.cagr)}</td>"
+            f"<td>{_fmt_pct(m.total_return)}</td>"
+            f"<td>{_fmt_pct(m.annual_volatility)}</td>"
+            f"<td><b>{m.sharpe:.2f}</b></td>"
+            f"<td>{m.sortino:.2f}</td>"
+            f"<td>{_fmt_pct(m.max_drawdown)}</td>"
+            f"<td>{m.calmar:.2f}</td>"
+            f"<td>{_fmt_pct(m.annual_turnover)}</td>"
+            f"<td>{_fmt_pct(m.total_cost_drag)}</td>"
+            f"</tr>"
+        )
+
+    watch_payload = digest.model_dump() if digest is not None else {"rows": [], "alerts": [], "macro": {}}
+    client_payload = {
+        "base_currency": settings.base_currency,
+        "state": state.model_dump(),
+        "signals": signal_cards,
+        "watch": watch_payload,
+        "correlations": corr_data,
+        "conditional": cond_stats,
+        "archives": archives,
+    }
+    payload_json = json.dumps(client_payload, ensure_ascii=False).replace("</", "<\\/")
+
+    generated_ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    latest_bar_date = panel.dates[-1].strftime("%Y-%m-%d")
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quant MVP · 交互式量化报告中心</title>
+  <style>
+    :root {{
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --ok: #059669;
+      --warn: #d97706;
+      --err: #dc2626;
+      --soft: #f1f5f9;
+    }}
+    [data-theme="dark"] {{
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-fg: #ffffff;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --soft: #1e293b;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }}
+    .container {{ max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }}
+    header {{
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
+    }}
+    .badges {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }}
+    .badge {{
+      font-size: 12px; padding: 2px 8px; border-radius: 6px;
+      background: var(--soft); color: var(--muted); border: 1px solid var(--border);
+    }}
+    .badge.primary {{ background: var(--primary); color: var(--primary-fg); border-color: transparent; }}
+    .badge.ok {{ color: var(--ok); }}
+    h1 {{ margin: 0; font-size: 22px; letter-spacing: -0.01em; }}
+    h2 {{ margin: 0 0 12px; font-size: 15px; }}
+    .sub {{ color: var(--muted); font-size: 12.5px; margin-top: 4px; }}
+    .btn {{
+      padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card); color: var(--fg); cursor: pointer; font-size: 12.5px;
+    }}
+    .btn.active {{ background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 18px; }}
+    .card {{
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;
+    }}
+    .kpi-val {{ font-size: 24px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, monospace; margin: 4px 0; }}
+    .tabs {{ display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 18px; }}
+    .panel {{ display: none; }}
+    .panel.active {{ display: block; }}
+    .table-wrap {{ overflow-x: auto; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+    th, td {{ padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }}
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) {{ text-align: left; }}
+    th {{ background: var(--soft); color: var(--muted); font-weight: 600; }}
+    tr.highlight-row td {{ background: rgba(37, 99, 235, 0.06); }}
+    .mono {{ font-family: ui-monospace, SFMono-Regular, monospace; }}
+    .pos {{ color: var(--ok); }}
+    .neg {{ color: var(--err); }}
+    .warn {{ color: var(--warn); }}
+    .pill {{ display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 600; }}
+    .pill.bull {{ background: rgba(5,150,105,0.14); color: var(--ok); }}
+    .pill.bear {{ background: rgba(220,38,38,0.14); color: var(--err); }}
+    .pill.neutral {{ background: var(--soft); color: var(--muted); }}
+    .bar-stack {{ display: flex; height: 22px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); margin: 12px 0; }}
+    .alloc-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }}
+    .alloc-item {{ padding: 10px 12px; border-radius: 8px; background: var(--soft); border: 1px solid var(--border); }}
+    .alert-list {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }}
+    .alert-list li {{ padding: 7px 10px; border-radius: 6px; background: var(--soft); font-size: 12.5px; }}
+    a {{ color: var(--primary); text-decoration: none; }}
+    a:hover {{ text-decoration: underline; }}
+    .controls {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <div class="badges">
+          <span class="badge primary">Quant MVP Report Portal</span>
+          <span class="badge ok">Base Currency: {html.escape(settings.base_currency)}</span>
+          <span class="badge">Latest Bar: {latest_bar_date}</span>
+          <span class="badge">Generated: {generated_ts}</span>
+        </div>
+        <h1>跨市场量化报告中心（美股 / 港股 / A 股）</h1>
+        <div class="sub">严格因果回测（T 收盘 UTC 截断 → T+1 开盘成交）· 港美每日行情监控 · 持仓信号 · 驱动因子实证</div>
+      </div>
+      <div>
+        <button id="theme-btn" class="btn">切换暗色主题</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="card" style="margin:0">
+        <div class="sub">主策略 ({html.escape(results[0].strategy_name)}) 年化 CAGR</div>
+        <div class="kpi-val pos">{_fmt_pct(primary_m.cagr)}</div>
+        <div class="sub">总回报 {_fmt_pct(primary_m.total_return)} · 波动 {_fmt_pct(primary_m.annual_volatility)}</div>
+      </div>
+      <div class="card" style="margin:0">
+        <div class="sub">夏普比率 / 卡玛比率</div>
+        <div class="kpi-val">{primary_m.sharpe:.2f} / {primary_m.calmar:.2f}</div>
+        <div class="sub">索提诺比率 {primary_m.sortino:.2f}</div>
+      </div>
+      <div class="card" style="margin:0">
+        <div class="sub">全样本最大回撤</div>
+        <div class="kpi-val">{_fmt_pct(primary_m.max_drawdown)}</div>
+        <div class="sub">最长回撤修复 {primary_m.max_dd_duration_days} 天</div>
+      </div>
+      <div class="card" style="margin:0">
+        <div class="sub">当前模拟/实盘权益 ({html.escape(state.base_currency)})</div>
+        <div class="kpi-val">{state.total_equity:,.0f}</div>
+        <div class="sub">已记录持仓标的: {len(state.weights)} 只</div>
+      </div>
+    </section>
+
+    <nav class="tabs">
+      <button class="btn active" data-tab="overview">1. 策略回测与净值</button>
+      <button class="btn" data-tab="watch">2. 港美每日行情与异动</button>
+      <button class="btn" data-tab="signals">3. 持仓与调仓信号</button>
+      <button class="btn" data-tab="factors">4. 驱动因子与历史胜率</button>
+      <button class="btn" data-tab="archives">5. 历史报告归档</button>
+    </nav>
+
+    <!-- Tab 1: Overview & Backtest -->
+    <section id="tab-overview" class="panel active">
+      <div class="card">
+        <h2>多策略与宏观风控 A/B 绩效对比</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Strategy</th><th>Window</th><th>CAGR</th><th>Total Ret</th>
+                <th>Ann Vol</th><th>Sharpe</th><th>Sortino</th><th>Max DD</th>
+                <th>Calmar</th><th>Ann Turnover</th><th>Cost Drag</th>
+              </tr>
+            </thead>
+            <tbody class="mono">{''.join(kpi_rows_html)}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">{nav_plot_html}</div>
+      <div class="card">{exp_plot_html}</div>
+    </section>
+
+    <!-- Tab 2: US/HK Daily Watch -->
+    <section id="tab-watch" class="panel">
+      <div id="macro-cards" class="kpi-grid"></div>
+      <div class="card">
+        <h2>异动预警</h2>
+        <ul id="alert-list" class="alert-list"></ul>
+      </div>
+      <div class="card">
+        <div class="controls">
+          <h2 style="margin:0">美股 &amp; 港股核心标的趋势表</h2>
+          <div style="display:flex; gap:6px">
+            <button class="btn active" data-mkt="ALL">全部</button>
+            <button class="btn" data-mkt="US">美股 US</button>
+            <button class="btn" data-mkt="HK">港股 HK</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th><th>名称</th><th>市场</th><th>最新日期</th><th>收盘价</th>
+                <th>1日</th><th>5日</th><th>20日</th><th>60日</th><th>52W位置</th><th>趋势</th>
+              </tr>
+            </thead>
+            <tbody id="watch-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Holdings & Signals -->
+    <section id="tab-signals" class="panel">
+      <div class="card">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">最新目标持股占比与调仓指令单</h2>
+            <div class="sub">对比 `data/state/portfolio_state.json` 当前持仓自动生成 BUY / SELL / HOLD 清单</div>
+          </div>
+          <div id="sig-switcher" style="display:flex; gap:6px; flex-wrap:wrap"></div>
+        </div>
+        <div id="alloc-bar" class="bar-stack"></div>
+        <div id="alloc-cards" class="alloc-grid"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Action</th><th>Symbol</th><th>名称</th><th>市场</th>
+                <th>当前权重</th><th>目标权重</th><th>变动</th><th>预计金额</th><th>最新收盘</th>
+              </tr>
+            </thead>
+            <tbody id="signal-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Factors & Conditional Stats -->
+    <section id="tab-factors" class="panel">
+      <div class="card">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">美股 vs 港股周频驱动因子相关性矩阵</h2>
+            <div class="sub">实时从本地 DuckDB 计算周频（W-FRI）收益率相关系数，消除跨时区日频错位</div>
+          </div>
+          <div style="display:flex; gap:6px">
+            <button class="btn active" data-cwin="all">全样本 (2016–2026)</button>
+            <button class="btn" data-cwin="recent_3y">近 3 年</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="corr-table" class="mono"></table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>历史相似状态条件收益分布（供情景分析参考，不构成投资建议）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>指数</th><th>触发条件</th><th>未来窗口</th><th>历史样本天数</th>
+                <th>胜率</th><th>中位数收益</th><th>较差 P25</th><th>较好 P75</th>
+              </tr>
+            </thead>
+            <tbody id="cond-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Report Archives -->
+    <section id="tab-archives" class="panel">
+      <div class="card">
+        <h2>本地历史报告与执行审计归档（`reports/`）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>类型</th><th>名称</th><th>主文件</th><th>摘要 / 附件</th></tr>
+            </thead>
+            <tbody id="archive-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const DATA = {payload_json};
+    const PALETTE = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#0891b2", "#ef4444", "#64748b"];
+
+    // Theme toggle
+    const themeBtn = document.getElementById("theme-btn");
+    function applyTheme(t) {{
+      document.documentElement.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "dark" ? "切换亮色主题" : "切换暗色主题";
+      try {{ localStorage.setItem("quant_mvp_theme", t); }} catch (_) {{}}
+    }}
+    themeBtn.addEventListener("click", () => {{
+      const curr = document.documentElement.getAttribute("data-theme") || "light";
+      applyTheme(curr === "dark" ? "light" : "dark");
+    }});
+    try {{
+      const saved = localStorage.getItem("quant_mvp_theme");
+      if (saved === "dark" || saved === "light") applyTheme(saved);
+    }} catch (_) {{}}
+
+    // Tabs
+    document.querySelectorAll(".tabs .btn").forEach(btn => {{
+      btn.addEventListener("click", () => {{
+        document.querySelectorAll(".tabs .btn").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+        window.dispatchEvent(new Event("resize"));
+      }});
+    }});
+
+    function fmtPct(v, signed = true) {{
+      if (v === null || v === undefined || Number.isNaN(v)) return "N/A";
+      const s = (v * 100).toFixed(2) + "%";
+      const cls = v > 0 ? "pos" : (v < 0 ? "neg" : "");
+      return `<span class="${{cls}}">${{signed && v > 0 ? "+" : ""}}${{s}}</span>`;
+    }}
+
+    // Render Watch Tab
+    function renderWatchTab() {{
+      const m = DATA.watch.macro || {{}};
+      const cards = [
+        {{ title: "VIX 恐慌指数", val: m.vix_level != null ? m.vix_level.toFixed(2) : "N/A", sub: "状态: " + (m.vix_state || "N/A") }},
+        {{ title: "美国 10Y 国债收益率 (^TNX)", val: m.tnx_yield != null ? m.tnx_yield.toFixed(2) + "%" : "N/A", sub: "20日变动: " + (m.tnx_change_20d_bps != null ? (m.tnx_change_20d_bps >= 0 ? "+" : "") + m.tnx_change_20d_bps.toFixed(0) + " bps" : "N/A") }},
+        {{ title: "美元指数 (DXY)", val: m.dxy_level != null ? m.dxy_level.toFixed(2) : "N/A", sub: "20日涨跌: " + (m.dxy_ret_20d != null ? (m.dxy_ret_20d * 100).toFixed(2) + "%" : "N/A") }},
+        {{ title: "信用利差 (HYG / IEF)", val: m.credit_ratio != null ? m.credit_ratio.toFixed(4) : "N/A", sub: "信用环境: " + (m.credit_state || "N/A") }},
+      ];
+      document.getElementById("macro-cards").innerHTML = cards.map(c =>
+        `<div class="card" style="margin:0"><div class="sub">${{c.title}}</div><div class="kpi-val" style="font-size:20px">${{c.val}}</div><div class="sub">${{c.sub}}</div></div>`
+      ).join("");
+
+      const alerts = DATA.watch.alerts || [];
+      document.getElementById("alert-list").innerHTML = alerts.length
+        ? alerts.map(a => `<li><b>[${{a.severity}} / ${{a.market}}]</b> ${{a.message}}</li>`).join("")
+        : `<li>今日无显著异动（或尚未运行 <code>uv run quant watch --sync</code>）。</li>`;
+
+      function renderRows(mkt) {{
+        document.querySelectorAll("[data-mkt]").forEach(b => b.classList.toggle("active", b.dataset.mkt === mkt));
+        const rows = (DATA.watch.rows || []).filter(r => r.category !== "macro" && (mkt === "ALL" || r.market === mkt));
+        document.getElementById("watch-tbody").innerHTML = rows.length ? rows.map(r => {{
+          const pill = r.trend_state === "BULL" ? "bull" : (r.trend_state === "BEAR" ? "bear" : "neutral");
+          const pos52 = r.pos_52w != null ? Math.round(r.pos_52w * 100) + "%" : "N/A";
+          return `<tr>
+            <td><b>${{r.symbol}}</b></td>
+            <td style="font-family:sans-serif">${{r.name}}</td>
+            <td style="text-align:center">${{r.market}}</td>
+            <td style="text-align:center">${{r.last_date}}</td>
+            <td>${{Number(r.last_close).toFixed(2)}}</td>
+            <td>${{fmtPct(r.ret_1d)}}</td>
+            <td>${{fmtPct(r.ret_5d)}}</td>
+            <td>${{fmtPct(r.ret_20d)}}</td>
+            <td>${{fmtPct(r.ret_60d)}}</td>
+            <td>${{pos52}}</td>
+            <td style="text-align:center"><span class="pill ${{pill}}">${{r.trend_state}}</span></td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="11" style="text-align:center;color:var(--muted)">暂无监控数据，请先运行 uv run quant watch --sync</td></tr>`;
+      }}
+      document.querySelectorAll("[data-mkt]").forEach(b => b.addEventListener("click", () => renderRows(b.dataset.mkt)));
+      renderRows("ALL");
+    }}
+
+    // Render Signals & Holdings Tab
+    function renderSignalsTab() {{
+      const keys = Object.keys(DATA.signals || {{}});
+      const sw = document.getElementById("sig-switcher");
+      sw.innerHTML = keys.map((k, i) => `<button class="btn ${{i === 0 ? "active" : ""}}" data-sig="${{k}}">${{k}}</button>`).join("");
+
+      function show(key) {{
+        sw.querySelectorAll(".btn").forEach(b => b.classList.toggle("active", b.dataset.sig === key));
+        const actions = (DATA.signals[key] || {{}}).actions || [];
+        const activeTarget = actions.filter(a => a.target_weight > 0.0001).sort((a, b) => b.target_weight - a.target_weight);
+        const eq = DATA.state.total_equity || 1000000;
+
+        document.getElementById("alloc-bar").innerHTML = activeTarget.map((a, i) =>
+          `<div style="width:${{(a.target_weight * 100).toFixed(2)}}%; background:${{PALETTE[i % PALETTE.length]}};" title="${{a.symbol}} ${{(a.target_weight*100).toFixed(2)}}%"></div>`
+        ).join("");
+
+        document.getElementById("alloc-cards").innerHTML = activeTarget.map((a, i) => `
+          <div class="alloc-item">
+            <div style="display:flex;justify-content:space-between;font-weight:600">
+              <span class="mono"><span style="color:${{PALETTE[i % PALETTE.length]}}">●</span> ${{a.symbol}}</span>
+              <span class="mono">${{(a.target_weight * 100).toFixed(2)}}%</span>
+            </div>
+            <div class="sub">${{a.name}} (${{a.market}})</div>
+            <div class="mono sub">${{Math.round(a.target_weight * eq).toLocaleString()}} ${{DATA.base_currency}}</div>
+          </div>`).join("");
+
+        document.getElementById("signal-tbody").innerHTML = actions.map(a => {{
+          const actCls = a.action === "BUY" ? "bull" : (a.action === "SELL" ? "bear" : "neutral");
+          const px = a.latest_price_local ? `${{a.latest_price_local.toFixed(3)}} (${{a.latest_date || ""}})` : "N/A";
+          return `<tr>
+            <td><span class="pill ${{actCls}}">${{a.action}}</span></td>
+            <td><b>${{a.symbol}}</b></td>
+            <td style="font-family:sans-serif">${{a.name}}</td>
+            <td style="text-align:center">${{a.market}}</td>
+            <td>${{(a.current_weight * 100).toFixed(1)}}%</td>
+            <td><b>${{(a.target_weight * 100).toFixed(1)}}%</b></td>
+            <td>${{fmtPct(a.delta_weight)}}</td>
+            <td>${{a.est_amount_base >= 0 ? "+" : ""}}${{Math.round(a.est_amount_base).toLocaleString()}}</td>
+            <td>${{px}}</td>
+          </tr>`;
+        }}).join("");
+      }}
+      sw.querySelectorAll(".btn").forEach(b => b.addEventListener("click", () => show(b.dataset.sig)));
+      if (keys.length) show(keys[0]);
+    }}
+
+    // Render Factors & Conditional Stats Tab
+    function renderFactorsTab() {{
+      function drawCorr(win) {{
+        document.querySelectorAll("[data-cwin]").forEach(b => b.classList.toggle("active", b.dataset.cwin === win));
+        const obj = DATA.correlations[win];
+        const tbl = document.getElementById("corr-table");
+        if (!obj || !obj.rows.length) {{
+          tbl.innerHTML = `<tr><td style="text-align:center;color:var(--muted)">请先运行 uv run quant watch --sync 同步宏观与指数数据。</td></tr>`;
+          return;
+        }}
+        tbl.innerHTML = `
+          <thead><tr>
+            <th>驱动因子</th>${{obj.targets.map(t => `<th style="text-align:center">${{t}}</th>`).join("")}}
+          </tr></thead>
+          <tbody>
+            ${{obj.rows.map(r => `<tr>
+              <td style="font-family:sans-serif">${{r.factor}}</td>
+              ${{r.values.map(v => {{
+                if (v === null) return `<td style="text-align:center;color:var(--muted)">N/A</td>`;
+                const bg = v >= 0 ? `rgba(5,150,105,${{Math.min(0.45, Math.abs(v)*0.55).toFixed(2)}})` : `rgba(220,38,38,${{Math.min(0.45, Math.abs(v)*0.55).toFixed(2)}})`;
+                return `<td style="text-align:center;font-weight:600;background:${{bg}}">${{v >= 0 ? "+" : ""}}${{v.toFixed(3)}}</td>`;
+              }}).join("")}}
+            </tr>`).join("")}}
+          </tbody>`;
+      }}
+      document.querySelectorAll("[data-cwin]").forEach(b => b.addEventListener("click", () => drawCorr(b.dataset.cwin)));
+      drawCorr("all");
+
+      const cond = DATA.conditional || [];
+      document.getElementById("cond-tbody").innerHTML = cond.length ? cond.map(c => `<tr>
+        <td style="font-family:sans-serif"><b>${{c.name}}</b></td>
+        <td style="font-family:sans-serif">${{c.rule}}</td>
+        <td style="text-align:center">${{c.horizon}}</td>
+        <td>${{c.samples}}</td>
+        <td><b>${{c.win_rate.toFixed(1)}}%</b></td>
+        <td class="${{c.median >= 0 ? 'pos' : 'neg'}}">${{c.median >= 0 ? '+' : ''}}${{c.median.toFixed(2)}}%</td>
+        <td class="${{c.p25 >= 0 ? 'pos' : 'neg'}}">${{c.p25 >= 0 ? '+' : ''}}${{c.p25.toFixed(2)}}%</td>
+        <td class="${{c.p75 >= 0 ? 'pos' : 'neg'}}">${{c.p75 >= 0 ? '+' : ''}}${{c.p75.toFixed(2)}}%</td>
+      </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无足够历史样本</td></tr>`;
+    }}
+
+    // Render Archives Tab
+    function renderArchivesTab() {{
+      const list = DATA.archives || [];
+      document.getElementById("archive-tbody").innerHTML = list.length ? list.map(it => `<tr>
+        <td><span class="badge">${{it.type}}</span></td>
+        <td class="mono">${{it.name}}</td>
+        <td><a href="${{it.href}}" target="_blank">打开文件 →</a></td>
+        <td>${{it.secondary_href ? `<a href="${{it.secondary_href}}" target="_blank">summary.md</a>` : "—"}}</td>
+      </tr>`).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--muted)">暂无归档文件</td></tr>`;
+    }}
+
+    renderWatchTab();
+    renderSignalsTab();
+    renderFactorsTab();
+    renderArchivesTab();
+  </script>
+</body>
+</html>
+"""
+    index_path = out_dir / "index.html"
+    index_path.write_text(html_doc, encoding="utf-8")
+    return index_path

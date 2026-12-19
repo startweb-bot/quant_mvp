@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import webbrowser
 from datetime import UTC, date, datetime
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import typer
@@ -21,6 +24,7 @@ from quant_mvp.data.store import (
     sync_watchlist,
 )
 from quant_mvp.execution.futu_broker import FutuBroker
+from quant_mvp.reporting.dashboard import build_dashboard_report
 from quant_mvp.reporting.html_report import generate_backtest_report
 from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_portfolio_state
 from quant_mvp.signals.notifier import dispatch_markdown, dispatch_notifications
@@ -154,6 +158,57 @@ def watch(
     elif dry_run:
         res = dispatch_markdown(title=title, markdown_body=digest.markdown_summary, dry_run=True)
         console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
+
+
+@app.command()
+def dashboard(
+    start: str = typer.Option("2016-01-01", help="Backtest start date (YYYY-MM-DD)."),
+    end: str | None = typer.Option(None, help="Backtest end date (YYYY-MM-DD)."),
+    base_currency: str | None = typer.Option(None, help="Override base currency: CNY | USD"),
+    macro: bool = typer.Option(True, "--macro/--no-macro", help="Include MacroRegimeOverlay A/B rows."),
+    open_browser: bool = typer.Option(False, "--open", help="Open generated dashboard in default browser."),
+    serve: bool = typer.Option(False, "--serve", help="Start a local HTTP server for reports/dashboard/."),
+    port: int = typer.Option(8765, help="Port used with --serve."),
+) -> None:
+    """Build the unified interactive HTML report portal (backtests, US/HK watch, signals, factors, archives)."""
+    universe = load_universe()
+    settings = load_settings()
+    watchlist = load_watchlist()
+    if base_currency:
+        settings.base_currency = base_currency  # type: ignore[assignment]
+
+    store = DuckDBStore()
+    start_dt = _parse_date(start)
+    end_dt = _parse_date(end)
+
+    console.print("[bold blue]Building unified interactive HTML report portal...[/bold blue]")
+    index_path = build_dashboard_report(
+        store=store,
+        settings=settings,
+        universe=universe,
+        watchlist=watchlist,
+        start_date=start_dt,
+        end_date=end_dt,
+        include_macro=macro,
+    )
+    console.print(f"[green]Dashboard ready:[/green] {index_path}")
+
+    if serve:
+        reports_root = index_path.parent.parent
+        url = f"http://127.0.0.1:{port}/dashboard/"
+        handler = partial(SimpleHTTPRequestHandler, directory=str(reports_root))
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        console.print(f"[bold green]Serving report portal at {url}[/bold green] (Ctrl+C to stop)")
+        if open_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            console.print("\n[dim]Server stopped.[/dim]")
+        finally:
+            server.server_close()
+    elif open_browser:
+        webbrowser.open(index_path.resolve().as_uri())
 
 
 @app.command()
