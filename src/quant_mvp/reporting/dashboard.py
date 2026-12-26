@@ -16,12 +16,14 @@ from quant_mvp.config import (
     EarningsCalendarConfig,
     InstitutionalConfig,
     MacroCalendarConfig,
+    RiskRadar2027Config,
     SettingsConfig,
     UniverseConfig,
     WatchlistConfig,
     load_earnings_calendar,
     load_institutional,
     load_macro_calendar,
+    load_risk_radar_2027,
     project_root,
 )
 from quant_mvp.data.store import DuckDBStore
@@ -32,6 +34,7 @@ from quant_mvp.watch.digest import MarketWatchDigest, build_market_watch_digest
 from quant_mvp.watch.earnings_monitor import build_events_and_earnings_report
 from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
+from quant_mvp.watch.risk_radar import build_risk_radar_2027_report
 from quant_mvp.watch.sec_guidance_monitor import build_sec_and_guidance_report
 
 
@@ -1379,6 +1382,7 @@ def build_dashboard_report(
     macro_calendar: MacroCalendarConfig | None = None,
     institutional_cfg: InstitutionalConfig | None = None,
     earnings_calendar: EarningsCalendarConfig | None = None,
+    risk_radar_cfg: RiskRadar2027Config | None = None,
     start_date: date | None = date(2016, 1, 1),
     end_date: date | None = None,
     include_macro: bool = True,
@@ -1389,6 +1393,7 @@ def build_dashboard_report(
     """Build a unified, self-contained interactive HTML report portal in reports/dashboard/index.html."""
     panel = store.load_panel(universe=universe, base_currency=settings.base_currency)
     bars_df = store.read_all_bars()
+    fx_df = store.read_all_fx()
     watch_df = store.read_watchlist_bars()
     macro_df = store.read_macro_series()
     fund_13f_df = store.read_fund_13f()
@@ -1397,10 +1402,12 @@ def build_dashboard_report(
     sec_filings_df = store.read_sec_filings()
     sec_form4_df = store.read_sec_form4()
     guidance_df = store.read_guidance()
+    capex_df = store.read_capex()
     macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
     cal = macro_calendar or load_macro_calendar()
     inst_cfg = institutional_cfg or load_institutional()
     er_cfg = earnings_calendar or load_earnings_calendar()
+    radar_cfg = risk_radar_cfg or load_risk_radar_2027()
 
     bt = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=True)
     bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
@@ -1518,6 +1525,15 @@ def build_dashboard_report(
         filings_df=sec_filings_df,
         form4_df=sec_form4_df,
         guidance_df=guidance_df,
+    )
+    risk_radar_report = build_risk_radar_2027_report(
+        cfg=radar_cfg,
+        macro_df=macro_df,
+        watch_df=watch_df,
+        fx_df=fx_df,
+        capex_df=capex_df,
+        guidance_df=guidance_df,
+        filings_df=sec_filings_df,
     )
 
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
@@ -1660,6 +1676,13 @@ def build_dashboard_report(
             "latest": sec_guidance_report.as_of_date,
             "detail": "10-K/10-Q/8-K 突发事项、Form 4 高管买卖与下季/全年指引",
         },
+        {
+            "name": "2027 风险雷达 & 云厂 CapEx",
+            "status": "OK" if not capex_df.empty else "EMPTY",
+            "count": f"{len(risk_radar_report.capex_rows)} 大云厂 · 风险分 {risk_radar_report.overall_score}/100",
+            "latest": risk_radar_report.as_of_date,
+            "detail": f"通胀反弹 · AI CapEx (${risk_radar_report.total_latest_capex_b:.0f}B/季) · 政策地缘",
+        },
     ]
 
     watch_payload = digest.model_dump() if digest is not None else {"rows": [], "alerts": [], "macro": {}}
@@ -1673,6 +1696,7 @@ def build_dashboard_report(
         "macro_monitor": macro_report.model_dump(),
         "events_earnings": events_report.model_dump(),
         "sec_guidance": sec_guidance_report.model_dump(),
+        "risk_radar_2027": risk_radar_report.model_dump(),
         "holdings_monitor": holdings_report.model_dump(),
         "backtest": bt_analytics,
         "correlations": corr_data,
@@ -1929,6 +1953,38 @@ def build_dashboard_report(
         <div id="events-kpi-cards" class="kpi-grid" style="margin-bottom:14px"></div>
         <div style="font-weight:600;font-size:13px;margin-bottom:8px">🗓️ 即将到来的重磅节点倒计时（FOMC 静默/决议 + 财报季开启 + 重点龙头财报）</div>
         <ul id="upcoming-events-list" class="alert-list"></ul>
+      </div>
+
+      <div class="card" id="risk-radar-2027-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">⚠️ 2027 三大核心风险雷达（通胀超预期反弹 · AI 资本开支减速 · 政策与地缘扰动）</h2>
+            <div class="sub">每日自动跟踪油价/服务业通胀、五大云大厂季度 AI CapEx 与芯片/存储链、关税/芯片出口管制及美国第 120 届国会财政与医保博弈</div>
+          </div>
+          <div id="radar-overall-badge"></div>
+        </div>
+        <div id="radar-pillars-grid" class="regime-grid" style="grid-template-columns:repeat(auto-fit,minmax(350px,1fr))"></div>
+        <div style="margin-top:14px">
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px" id="radar-capex-title">🖥️ 五大云厂商季度 AI 资本开支 (CapEx) 扩张/减速追踪</div>
+          <div class="table-wrap" style="margin-bottom:12px">
+            <table>
+              <thead>
+                <tr><th>云厂商</th><th>最近财季</th><th>最新单季 CapEx</th><th>上季 CapEx</th><th>环比 QoQ</th><th>同比 YoY</th><th>CapEx / 营收</th><th>扩张状态</th></tr>
+              </thead>
+              <tbody id="radar-capex-tbody" class="mono"></tbody>
+            </table>
+          </div>
+          <div id="radar-chip-chain" style="margin-bottom:14px"></div>
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px">📅 2027 重点政策、国会换届与风险检验日程倒计时</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>倒计时</th><th>日期</th><th>关联风险主线</th><th>关键节点</th><th>关注要点</th></tr>
+              </thead>
+              <tbody id="radar-milestones-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div class="card" id="earnings-seasons-section">
@@ -2511,6 +2567,7 @@ def build_dashboard_report(
 
       const ee = DATA.events_earnings || {{}};
       const mm = DATA.macro_monitor || {{}};
+      const rr = DATA.risk_radar_2027 || {{}};
       const firstEv = (ee.upcoming_events || [])[0];
       const sigKeys = Object.keys(DATA.signals || {{}});
       const prefSig = DATA.signals["trend_risk_parity+macro"] || DATA.signals[sigKeys[0]] || {{}};
@@ -2530,9 +2587,9 @@ def build_dashboard_report(
           <div class="sub" style="font-size:11.5px">美股上涨占比 ${{usPct}}% · 港股上涨占比 ${{hkPct}}%</div>
         </div>
         <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('macro', true)">
-          <div class="sub">⏰ 事件窗口 &amp; 宏观警报</div>
-          <div style="font-size:15px;font-weight:700;margin:4px 0">${{ee.market_window_label || "事件监测中"}}</div>
-          <div class="sub" style="font-size:11.5px">宏观警报 <b>${{(mm.alerts || []).length}}</b> 条 · 下一节点 ${{firstEv ? 'T-' + firstEv.days_until + '天 ' + firstEv.event_date : '—'}} →</div>
+          <div class="sub">⚠️ 2027 风险雷达 &amp; 事件窗口</div>
+          <div style="font-size:15px;font-weight:700;margin:4px 0">${{rr.overall_label || ee.market_window_label || "监测中"}} <span class="mono sub">(${{rr.overall_score ?? "—"}}/100)</span></div>
+          <div class="sub" style="font-size:11.5px">${{ee.market_window_label || ""}} · 宏观警报 <b>${{(mm.alerts || []).length}}</b> 条 →</div>
         </div>
         <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('signals', true)">
           <div class="sub">🧭 量化建议仓位（含宏观风控）</div>
@@ -3364,6 +3421,83 @@ def build_dashboard_report(
             </li>`;
           }}).join("")
         : `<li>暂无即将发布的事件排期。</li>`;
+
+      // Render 2027 Top-3 Risk Radar (Tab 2)
+      const rr = DATA.risk_radar_2027 || {{}};
+      const lvlCls = l => l === "HIGH" ? "bear" : (l === "ELEVATED" ? "neutral" : "bull");
+      const lvlColor = l => l === "HIGH" ? "var(--err)" : (l === "ELEVATED" ? "var(--warn)" : "var(--ok)");
+      document.getElementById("radar-overall-badge").innerHTML = rr.overall_label
+        ? `<span class="pill ${{lvlCls(rr.overall_level)}}" style="font-size:12.5px;padding:4px 10px">综合风险：${{rr.overall_label}} (${{rr.overall_score}}/100)</span>`
+        : "";
+
+      const pillars = rr.pillars || [];
+      document.getElementById("radar-pillars-grid").innerHTML = pillars.map(p => {{
+        const c = lvlColor(p.level);
+        const mHtml = (p.metrics || []).map(m => {{
+          const dot = m.status === "HIGH" ? "🔴" : (m.status === "ELEVATED" ? "🟠" : "🟢");
+          return `<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px">
+            <span class="sub">${{dot}} ${{m.label}}</span>
+            <span class="mono" style="font-weight:600" title="${{m.note}}">${{m.value}}</span>
+          </div>`;
+        }}).join("");
+        const trigHtml = (p.triggers || []).length
+          ? `<div style="margin-top:8px;font-size:12px;color:${{c}}"><b>⚡ 当前触发：</b>${{p.triggers.slice(0, 2).join("；")}}</div>`
+          : `<div class="sub" style="margin-top:8px;font-size:12px">✅ 当前暂未触发高危预警阈值</div>`;
+        return `
+          <div class="regime-card" style="border-top:3px solid ${{c}}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+              <div style="font-weight:700;font-size:13.5px">${{p.title}}</div>
+              <span class="pill ${{lvlCls(p.level)}} mono">${{p.level_label}} · ${{p.score}}</span>
+            </div>
+            <div class="win-track" style="margin:6px 0 10px">
+              <div class="win-fill" style="width:${{p.score}}%;background:${{c}}"></div>
+            </div>
+            <div style="font-size:12.5px;margin-bottom:8px">${{p.headline}}</div>
+            ${{mHtml}}
+            ${{trigHtml}}
+            <div class="sub" style="margin-top:6px;font-size:11.5px">👁️ 盯盘要点：${{p.watch_focus}}</div>
+          </div>`;
+      }}).join("");
+
+      const capRows = rr.capex_rows || [];
+      if (rr.total_latest_capex_b) {{
+        document.getElementById("radar-capex-title").textContent =
+          `🖥️ 五大云厂商季度 AI 资本开支 (CapEx) 追踪（最近单季合计 $${{rr.total_latest_capex_b.toFixed(1)}}B · 年化 $${{rr.annualized_capex_b.toFixed(0)}}B）`;
+      }}
+      document.getElementById("radar-capex-tbody").innerHTML = capRows.length ? capRows.map(c => `<tr>
+        <td style="font-family:sans-serif"><b>${{c.symbol}}</b> <span class="sub">${{c.name}}</span></td>
+        <td>${{c.latest_quarter}}</td>
+        <td><b>$${{c.latest_capex_b.toFixed(2)}}B</b></td>
+        <td style="color:var(--muted)">${{c.prior_capex_b != null ? '$' + c.prior_capex_b.toFixed(2) + 'B' : '—'}}</td>
+        <td>${{c.qoq_pct != null ? fmtPct(c.qoq_pct) : '—'}}</td>
+        <td>${{c.yoy_pct != null ? fmtPct(c.yoy_pct) : '—'}}</td>
+        <td>${{c.capex_to_rev != null ? (c.capex_to_rev * 100).toFixed(1) + '%' : '—'}}</td>
+        <td style="text-align:center"><span class="pill ${{c.status === 'DECEL' ? 'bear' : (c.status === 'ACCEL' ? 'bull' : 'neutral')}}">${{c.status_label}}</span></td>
+      </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无云厂 CapEx 数据（运行 uv run quant radar --sync 拉取）</td></tr>`;
+
+      const chips = rr.chip_chain || [];
+      document.getElementById("radar-chip-chain").innerHTML = chips.length ? `
+        <div style="font-weight:600;font-size:12.5px;margin-bottom:6px">🔌 芯片与存储链条实时温度计（20日涨跌 / 相对标普超额 / MA200 状态）</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px">
+          ${{chips.map(ch => {{
+            const v = ch.ret_20d || 0;
+            const bg = v >= 0 ? `rgba(5,150,105,${{Math.min(0.32, 0.08 + Math.abs(v)*1.2).toFixed(2)}})` : `rgba(220,38,38,${{Math.min(0.32, 0.08 + Math.abs(v)*1.2).toFixed(2)}})`;
+            return `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:${{bg}}">
+              <div style="display:flex;justify-content:space-between;font-weight:700" class="mono"><span>${{ch.symbol}}</span><span>${{ch.above_ma200 === false ? '⚠️破200' : '✓多头'}}</span></div>
+              <div class="mono" style="font-size:13.5px;margin:2px 0">20日 ${{fmtPct(ch.ret_20d)}}</div>
+              <div class="sub mono" style="font-size:11px">相对标普 ${{ch.rel_sp500_20d != null ? (ch.rel_sp500_20d >= 0 ? '+' : '') + (ch.rel_sp500_20d*100).toFixed(1) + '%' : '—'}}</div>
+            </div>`;
+          }}).join("")}}
+        </div>` : "";
+
+      const mls = rr.milestones || [];
+      document.getElementById("radar-milestones-tbody").innerHTML = mls.length ? mls.map(m => `<tr>
+        <td class="mono" style="text-align:center"><span class="pill ${{m.days_until <= 14 ? 'bear' : (m.days_until <= 35 ? 'bull' : 'neutral')}}">T-${{m.days_until}}天</span></td>
+        <td class="mono"><b>${{m.event_date}}</b></td>
+        <td style="text-align:center"><span class="badge">${{m.pillar_label}}</span></td>
+        <td><b>${{m.title}}</b></td>
+        <td style="text-align:left;white-space:normal;min-width:220px;color:var(--muted);font-size:12px">${{m.detail}}</td>
+      </tr>`).join("") : `<tr><td colspan="5" style="text-align:center;color:var(--muted)">暂无排期</td></tr>`;
 
       // Four Seasons + Four Gaps Rolling Table
       const sched = es.schedule || [];

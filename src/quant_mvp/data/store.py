@@ -12,11 +12,13 @@ from quant_mvp.config import (
     InstitutionalConfig,
     InstrumentConfig,
     MacroCalendarConfig,
+    RiskRadar2027Config,
     UniverseConfig,
     WatchlistConfig,
     project_root,
 )
 from quant_mvp.data.models import BAR_COLUMNS, FX_COLUMNS, MarketPanel
+from quant_mvp.data.providers.capex_provider import CAPEX_COLUMNS, HyperscalerCapExProvider
 from quant_mvp.data.providers.earnings_provider import (
     EARNINGS_COLUMNS,
     EarningsCalendarProvider,
@@ -55,6 +57,7 @@ class DuckDBStore:
         self.sec_filings_dir = self.data_dir / "parquet" / "sec_filings"
         self.sec_form4_dir = self.data_dir / "parquet" / "sec_form4"
         self.guidance_dir = self.data_dir / "parquet" / "guidance"
+        self.capex_dir = self.data_dir / "parquet" / "capex"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
@@ -66,6 +69,7 @@ class DuckDBStore:
         self.sec_filings_dir.mkdir(parents=True, exist_ok=True)
         self.sec_form4_dir.mkdir(parents=True, exist_ok=True)
         self.guidance_dir.mkdir(parents=True, exist_ok=True)
+        self.capex_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -95,6 +99,54 @@ class DuckDBStore:
 
     def guidance_path(self, symbol: str) -> Path:
         return self.guidance_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def capex_path(self, symbol: str) -> Path:
+        return self.capex_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def upsert_capex(self, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.capex_path(symbol)
+        incoming = df[CAPEX_COLUMNS].copy()
+        incoming["quarter_end"] = pd.to_datetime(incoming["quarter_end"])
+        incoming["updated_at"] = pd.to_datetime(incoming["updated_at"], utc=True)
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["quarter_end"] = pd.to_datetime(existing["quarter_end"])
+            existing["updated_at"] = pd.to_datetime(existing["updated_at"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+        merged = (
+            merged.sort_values(["quarter_end", "updated_at"])
+            .drop_duplicates(subset=["symbol", "quarter_end"], keep="last")
+            .sort_values("quarter_end", ascending=False)
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_capex(self, symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.capex_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=CAPEX_COLUMNS)
+        glob_s = str(self.capex_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{glob_s}'){where_sql} ORDER BY symbol, quarter_end DESC"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["quarter_end"] = pd.to_datetime(df["quarter_end"])
+            df["updated_at"] = pd.to_datetime(df["updated_at"], utc=True)
+        return df
 
     def upsert_sec_filings(self, symbol: str, df: pd.DataFrame) -> int:
         if df.empty:
@@ -585,6 +637,7 @@ class DuckDBStore:
         sec_fil_files = list(self.sec_filings_dir.glob("*.parquet"))
         sec_f4_files = list(self.sec_form4_dir.glob("*.parquet"))
         guid_files = list(self.guidance_dir.glob("*.parquet"))
+        capex_files = list(self.capex_dir.glob("*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -635,6 +688,11 @@ class DuckDBStore:
                 g_glob = str(self.guidance_dir / "*.parquet").replace("'", "''")
                 conn.execute(
                     f"CREATE OR REPLACE VIEW v_guidance AS SELECT * FROM read_parquet('{g_glob}')"
+                )
+            if capex_files:
+                c_glob = str(self.capex_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_capex AS SELECT * FROM read_parquet('{c_glob}')"
                 )
 
     def read_all_bars(
@@ -1033,6 +1091,25 @@ def sync_sec_disclosures_and_guidance(
         except Exception as exc:  # noqa: BLE001
             results[stock.symbol] = f"ERROR: {sec_msg} | Guidance({exc})"
 
+    store.refresh_views()
+    return results
+
+
+def sync_hyperscaler_capex(
+    store: DuckDBStore,
+    radar_cfg: RiskRadar2027Config,
+    provider: HyperscalerCapExProvider | None = None,
+) -> dict[str, str]:
+    """Fetch quarterly Capital Expenditure for cloud hyperscalers into DuckDB."""
+    prov = provider or HyperscalerCapExProvider()
+    results: dict[str, str] = {}
+    for hs in radar_cfg.hyperscalers:
+        try:
+            df = prov.fetch_quarterly_capex(hs.symbol)
+            total = store.upsert_capex(hs.symbol, df)
+            results[hs.symbol] = f"ok ({len(df)}q, {total} total)"
+        except Exception as exc:  # noqa: BLE001
+            results[hs.symbol] = f"ERROR: {exc}"
     store.refresh_views()
     return results
 

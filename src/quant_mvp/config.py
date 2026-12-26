@@ -173,6 +173,24 @@ class EarningsCalendarConfig(BaseModel):
         return {s.symbol: s for s in self.focus_stocks}
 
 
+class HyperscalerConfig(BaseModel):
+    symbol: str
+    name: str
+
+
+class PolicyMilestoneConfig(BaseModel):
+    event_date: str
+    pillar: Literal["inflation_rebound", "ai_capex_slowdown", "policy_geopolitics"]
+    title: str
+    detail: str = ""
+
+
+class RiskRadar2027Config(BaseModel):
+    hyperscalers: list[HyperscalerConfig] = Field(default_factory=list)
+    chip_memory_chain: list[str] = Field(default_factory=list)
+    policy_milestones: list[PolicyMilestoneConfig] = Field(default_factory=list)
+
+
 class WatchAlertConfig(BaseModel):
     index_move_pct: float = 0.02
     etf_move_pct: float = 0.03
@@ -354,3 +372,10 @@ def load_earnings_calendar(path: Path | None = None) -> EarningsCalendarConfig:
     with cfg_path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     return EarningsCalendarConfig.model_validate(raw)
+
+
+def load_risk_radar_2027(path: Path | None = None) -> RiskRadar2027Config:
+    cfg_path = path or (project_root() / "config" / "risk_radar_2027.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return RiskRadar2027Config.model_validate(raw)

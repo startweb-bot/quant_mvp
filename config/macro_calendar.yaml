@@ -98,6 +98,18 @@ fred_series:
     name: 美国核心 PCE 物价指数
     group: inflation
     frequency: monthly
+  - series_id: CUSR0000SASLE
+    name: 美国核心服务业 CPI (剔除能源服务)
+    group: inflation
+    frequency: monthly
+  - series_id: DCOILWTICO
+    name: WTI 原油现货价格 ($/桶)
+    group: inflation
+    frequency: daily
+  - series_id: T5YIE
+    name: 美国 5 年期盈亏平衡通胀预期 (%)
+    group: inflation
+    frequency: daily
 
   # Employment & Economy
   - series_id: UNRATE

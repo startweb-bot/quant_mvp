@@ -17,6 +17,7 @@ from quant_mvp.config import (
     load_earnings_calendar,
     load_institutional,
     load_macro_calendar,
+    load_risk_radar_2027,
     load_settings,
     load_universe,
     load_watchlist,
@@ -28,6 +29,7 @@ from quant_mvp.data.store import (
     build_default_providers,
     compute_incremental_start,
     sync_earnings_calendar,
+    sync_hyperscaler_capex,
     sync_institutional_holdings,
     sync_macro_series,
     sync_sec_disclosures_and_guidance,
@@ -45,6 +47,7 @@ from quant_mvp.watch.digest import build_market_watch_digest
 from quant_mvp.watch.earnings_monitor import build_events_and_earnings_report
 from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
+from quant_mvp.watch.risk_radar import build_risk_radar_2027_report
 from quant_mvp.watch.sec_guidance_monitor import build_sec_and_guidance_report
 
 app = typer.Typer(
@@ -225,7 +228,48 @@ def _run_incremental_sync(
         earnings_cfg=er_cfg,
         sec_user_agent=inst_cfg.sec_user_agent,
     )
+    c_res = sync_hyperscaler_capex(
+        store=store,
+        radar_cfg=load_risk_radar_2027(),
+    )
+    s_res.update({f"CapEx:{k}": v for k, v in c_res.items()})
     return u_res, w_res, m_res, h_res, e_res, s_res
+
+
+@app.command()
+def radar(
+    sync_data: bool = typer.Option(False, "--sync", help="Fetch latest FRED oil/services-CPI/breakeven & hyperscaler CapEx."),
+    notify: bool = typer.Option(False, help="Push 2027 Top-3 Risk Radar report to webhooks/SMTP."),
+    dry_run: bool = typer.Option(True, help="Preview digest without calling external webhooks."),
+) -> None:
+    """Monitor 2027 Top-3 Risks: Inflation Rebound, AI CapEx Deceleration, and Policy/Geopolitical Shocks."""
+    radar_cfg = load_risk_radar_2027()
+    store = DuckDBStore()
+
+    if sync_data:
+        console.print("[bold blue]Syncing FRED inflation/oil series & hyperscaler quarterly CapEx...[/bold blue]")
+        m_res = sync_macro_series(store=store, macro_calendar=load_macro_calendar(), start_date=date(2016, 1, 1))
+        c_res = sync_hyperscaler_capex(store=store, radar_cfg=radar_cfg)
+        m_ok = sum(1 for v in m_res.values() if not v.startswith("ERROR"))
+        c_ok = sum(1 for v in c_res.values() if not v.startswith("ERROR"))
+        console.print(f"[green]Synced FRED: {m_ok}/{len(m_res)} | Cloud CapEx: {c_ok}/{len(c_res)}[/green]")
+
+    report = build_risk_radar_2027_report(
+        cfg=radar_cfg,
+        macro_df=store.read_macro_series(),
+        watch_df=store.read_watchlist_bars(),
+        fx_df=store.read_all_fx(),
+        capex_df=store.read_capex(),
+        guidance_df=store.read_guidance(),
+        filings_df=store.read_sec_filings(),
+    )
+    console.print(Markdown(report.markdown_summary))
+    if notify:
+        res = dispatch_markdown(title="Quant MVP 2027 三大核心风险雷达", markdown_body=report.markdown_summary, dry_run=False)
+        console.print(f"\n[bold]Radar Notification Dispatch:[/bold] {res}")
+    elif dry_run:
+        res = dispatch_markdown(title="Quant MVP 2027 三大核心风险雷达", markdown_body=report.markdown_summary, dry_run=True)
+        console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
 
 
 @app.command()

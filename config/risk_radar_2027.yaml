@@ -1,0 +1,66 @@
+# 2027 Top-3 Structural Market Risk Radar Configuration
+# 1. Inflation Rebound (Oil / Services CPI / Breakeven / High-Multiple Growth Pressure)
+# 2. AI CapEx Deceleration (Cloud Hyperscalers Quarterly CapEx & Chip/Memory Chain)
+# 3. Policy & Geopolitical Shocks (Tariffs / Chip Export Controls / 120th US Congress Fiscal & Healthcare)
+
+hyperscalers:
+  - symbol: "MSFT"
+    name: "微软 (Azure)"
+  - symbol: "AMZN"
+    name: "亚马逊 (AWS)"
+  - symbol: "GOOGL"
+    name: "谷歌 (Google Cloud)"
+  - symbol: "META"
+    name: "Meta (AI 算力自建)"
+  - symbol: "ORCL"
+    name: "甲骨文 (OCI 云算力)"
+
+chip_memory_chain:
+  - "^SOX"
+  - "SMH"
+  - "NVDA"
+  - "AVGO"
+  - "AMD"
+  - "TSM"
+  - "MU"
+
+policy_milestones:
+  - event_date: "2027-01-03"
+    pillar: "policy_geopolitics"
+    title: "美国第 120 届国会宣誓就职"
+    detail: "财政预算框架、减税延期及医保补贴/药价政策博弈正式拉开序幕"
+
+  - event_date: "2027-01-14"
+    pillar: "ai_capex_slowdown"
+    title: "台积电 (TSM) 财报与 2027 资本开支指引"
+    detail: "AI 先进制程与 CoWoS 封装需求风向标，率先验证芯片上游景气度"
+
+  - event_date: "2027-01-20"
+    pillar: "policy_geopolitics"
+    title: "2027 新国会首轮关税与出口管制窗口"
+    detail: "重点跟踪中美关税、先进芯片出口限制升级与跨境供应链扰动"
+
+  - event_date: "2027-01-27"
+    pillar: "ai_capex_slowdown"
+    title: "微软 / Meta 财报 + 2027 首次 FOMC 决议"
+    detail: "同日检验两家云巨头 2027 CapEx 指引与美联储对通胀反弹的表态"
+
+  - event_date: "2027-02-04"
+    pillar: "ai_capex_slowdown"
+    title: "谷歌 / 亚马逊财报（云四巨头 CapEx 齐聚）"
+    detail: "验证四大云大厂整体资本开支增速是否延续扩张或出现下调拐点"
+
+  - event_date: "2027-02-24"
+    pillar: "ai_capex_slowdown"
+    title: "英伟达 (NVDA) 财报与下季指引"
+    detail: "AI GPU 与 HBM 存储链条核心验金石，决定芯片板块估值锚"
+
+  - event_date: "2027-03-17"
+    pillar: "inflation_rebound"
+    title: "美联储 3 月 FOMC 含点阵图 SEP 会议"
+    detail: "若油价或服务通胀持续偏高，点阵图将直接反映是否被迫维持高利率或再加息"
+
+  - event_date: "2027-09-30"
+    pillar: "policy_geopolitics"
+    title: "美国 FY2027 联邦财政预算截止日"
+    detail: "联邦财政赤字、债务上限与医保/政府拨款博弈高波动窗口"
