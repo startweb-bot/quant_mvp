@@ -13,13 +13,14 @@ from rich.table import Table
 
 from quant_mvp.backtest.engine import CrossMarketBacktester
 from quant_mvp.backtest.validation import run_parameter_plateau, run_walk_forward
-from quant_mvp.config import load_settings, load_universe, load_watchlist
+from quant_mvp.config import load_macro_calendar, load_settings, load_universe, load_watchlist
 from quant_mvp.data.providers.futu_provider import FutuProvider
 from quant_mvp.data.quality import run_quality_checks
 from quant_mvp.data.store import (
     DuckDBStore,
     build_default_providers,
     compute_incremental_start,
+    sync_macro_series,
     sync_universe,
     sync_watchlist,
 )
@@ -31,6 +32,7 @@ from quant_mvp.signals.notifier import dispatch_markdown, dispatch_notifications
 from quant_mvp.strategies import build_strategy
 from quant_mvp.strategies.macro_regime import MacroPanel
 from quant_mvp.watch.digest import build_market_watch_digest
+from quant_mvp.watch.macro_monitor import build_macro_monitor_report
 
 app = typer.Typer(
     name="quant",
@@ -170,7 +172,7 @@ def _run_incremental_sync(
     end_dt: date,
     markets_filter: set[str] | None = None,
     full: bool = False,
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     providers = build_default_providers()
     u_res = sync_universe(
         store=store,
@@ -189,7 +191,49 @@ def _run_incremental_sync(
         markets=markets_filter,
         full_refresh=full,
     )
-    return u_res, w_res
+    m_res = sync_macro_series(
+        store=store,
+        macro_calendar=load_macro_calendar(),
+        start_date=start_dt,
+    )
+    return u_res, w_res, m_res
+
+
+@app.command()
+def macro(
+    sync_data: bool = typer.Option(False, "--sync", help="Fetch latest official FRED economic & Fed series before reporting."),
+    start: str = typer.Option("2016-01-01", help="Start date for FRED series sync."),
+    notify: bool = typer.Option(False, help="Push Fed & US macro report to configured webhooks/SMTP."),
+    dry_run: bool = typer.Option(True, help="Preview report without sending external notifications."),
+) -> None:
+    """Monitor Federal Reserve FOMC schedule, US inflation (CPI/PCE), labor/GDP, 10Y Treasury, DXY, and VIX."""
+    settings = load_settings()
+    calendar = load_macro_calendar()
+    store = DuckDBStore()
+
+    if sync_data:
+        start_dt = _parse_date(start) or date(2016, 1, 1)
+        console.print(f"[bold blue]Syncing official FRED macro series ({start_dt} → latest)...[/bold blue]")
+        m_res = sync_macro_series(store=store, macro_calendar=calendar, start_date=start_dt)
+        ok_n = sum(1 for v in m_res.values() if not v.startswith("ERROR"))
+        console.print(f"[green]FRED macro synced: {ok_n}/{len(m_res)} succeeded.[/green]")
+        for sid, status in m_res.items():
+            if status.startswith("ERROR"):
+                console.print(f"  [red]{sid}: {status}[/red]")
+
+    report = build_macro_monitor_report(
+        macro_df=store.read_macro_series(),
+        watch_df=store.read_watchlist_bars(),
+        calendar=calendar,
+        alert_cfg=settings.watch_alerts,
+    )
+    console.print(Markdown(report.markdown_summary))
+    if notify:
+        res = dispatch_markdown(title="Quant MVP 美联储与宏观监测", markdown_body=report.markdown_summary, dry_run=False)
+        console.print(f"\n[bold]Macro Notification Dispatch:[/bold] {res}")
+    elif dry_run:
+        res = dispatch_markdown(title="Quant MVP 美联储与宏观监测", markdown_body=report.markdown_summary, dry_run=True)
+        console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
 
 
 @app.command()
@@ -218,7 +262,7 @@ def daily(
     markets_filter = {"US"} if session_low == "us" else ({"HK"} if session_low == "hk" else None)
 
     console.print(f"[bold blue]Running daily update ({start_dt} → {end_dt}, session={session_low})...[/bold blue]")
-    u_res, w_res = _run_incremental_sync(
+    u_res, w_res, m_res = _run_incremental_sync(
         store=store,
         universe=universe,
         watchlist=watchlist,
@@ -228,7 +272,8 @@ def daily(
     )
     u_ok = sum(1 for v in u_res.values() if not v.startswith("ERROR"))
     w_ok = sum(1 for v in w_res.values() if not v.startswith("ERROR"))
-    console.print(f"[green]Synced universe: {u_ok}/{len(u_res)} | watchlist: {w_ok}/{len(w_res)}[/green]")
+    m_ok = sum(1 for v in m_res.values() if not v.startswith("ERROR"))
+    console.print(f"[green]Synced universe: {u_ok}/{len(u_res)} | watchlist: {w_ok}/{len(w_res)} | FRED macro: {m_ok}/{len(m_res)}[/green]")
 
     watch_df = store.read_watchlist_bars()
     if not watch_df.empty:
@@ -284,7 +329,7 @@ def dashboard(
         sync_end = end_dt or datetime.now(UTC).date()
         console.print(f"[bold blue]Incrementally syncing latest market & watchlist data (→ {sync_end})...[/bold blue]")
         try:
-            u_res, w_res = _run_incremental_sync(
+            u_res, w_res, m_res = _run_incremental_sync(
                 store=store,
                 universe=universe,
                 watchlist=watchlist,
@@ -293,7 +338,8 @@ def dashboard(
             )
             u_ok = sum(1 for v in u_res.values() if not v.startswith("ERROR"))
             w_ok = sum(1 for v in w_res.values() if not v.startswith("ERROR"))
-            console.print(f"[green]Sync done: universe {u_ok}/{len(u_res)}, watchlist {w_ok}/{len(w_res)}[/green]")
+            m_ok = sum(1 for v in m_res.values() if not v.startswith("ERROR"))
+            console.print(f"[green]Sync done: universe {u_ok}/{len(u_res)}, watchlist {w_ok}/{len(w_res)}, FRED {m_ok}/{len(m_res)}[/green]")
         except Exception as exc:  # noqa: BLE001
             console.print(f"[yellow]Incremental sync skipped ({exc}); building dashboard from cached DuckDB data.[/yellow]")
 

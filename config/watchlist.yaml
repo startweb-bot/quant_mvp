@@ -83,6 +83,17 @@ items:
     close_tz: America/New_York
     close_time: "16:15"
 
+  - symbol: "^VIX3M"
+    provider_symbol: "^VIX3M"
+    name: CBOE 3-Month Volatility Index (VIX3M)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: macro
+    sector: 波动率
+    close_tz: America/New_York
+    close_time: "16:15"
+
   - symbol: "^TNX"
     provider_symbol: "^TNX"
     name: US 10Y Treasury Yield (%)

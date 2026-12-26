@@ -100,6 +100,25 @@ class WatchlistConfig(BaseModel):
         return [item for item in self.items if item.market in markets or item.category == "macro"]
 
 
+class FomcMeetingConfig(BaseModel):
+    start_date: str
+    decision_date: str
+    has_sep: bool = False
+    note: str = ""
+
+
+class FredSeriesConfig(BaseModel):
+    series_id: str
+    name: str
+    group: Literal["fed", "inflation", "labor", "economy", "rates"]
+    frequency: Literal["daily", "weekly", "monthly", "quarterly"] = "monthly"
+
+
+class MacroCalendarConfig(BaseModel):
+    fomc_meetings: list[FomcMeetingConfig] = Field(default_factory=list)
+    fred_series: list[FredSeriesConfig] = Field(default_factory=list)
+
+
 class WatchAlertConfig(BaseModel):
     index_move_pct: float = 0.02
     etf_move_pct: float = 0.03
@@ -260,3 +279,10 @@ def load_watchlist(path: Path | None = None) -> WatchlistConfig:
     with cfg_path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     return WatchlistConfig.model_validate(raw)
+
+
+def load_macro_calendar(path: Path | None = None) -> MacroCalendarConfig:
+    cfg_path = path or (project_root() / "config" / "macro_calendar.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return MacroCalendarConfig.model_validate(raw)

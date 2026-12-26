@@ -12,12 +12,20 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from quant_mvp.backtest.engine import BacktestResult, CrossMarketBacktester
-from quant_mvp.config import SettingsConfig, UniverseConfig, WatchlistConfig, project_root
+from quant_mvp.config import (
+    MacroCalendarConfig,
+    SettingsConfig,
+    UniverseConfig,
+    WatchlistConfig,
+    load_macro_calendar,
+    project_root,
+)
 from quant_mvp.data.store import DuckDBStore
 from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_portfolio_state
 from quant_mvp.strategies import build_strategy
 from quant_mvp.strategies.macro_regime import MacroPanel
 from quant_mvp.watch.digest import MarketWatchDigest, build_market_watch_digest
+from quant_mvp.watch.macro_monitor import build_macro_monitor_report
 
 
 def _fmt_pct(v: float | None, signed: bool = False) -> str:
@@ -414,11 +422,148 @@ def _build_plotly_exposure_html(
     return fig.to_html(full_html=False, include_plotlyjs=False)
 
 
+def _build_plotly_rates_dxy_vix_html(watch_df: pd.DataFrame) -> str:
+    """Build 3-row interactive subplot for 10Y Treasury Yield (^TNX), DXY, and VIX (^VIX) over last 2 years."""
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.08,
+        subplot_titles=(
+            "10 年期美债收益率 (^TNX, %)",
+            "美元指数 (DXY)",
+            "VIX 恐慌指数 (^VIX vs ^VIX3M)",
+        ),
+    )
+    if not watch_df.empty:
+        piv = (
+            watch_df.pivot_table(index="trade_date", columns="symbol", values="close", aggfunc="last")
+            .sort_index()
+            .ffill()
+        )
+        end_ts = piv.index[-1]
+        start_2y = max(piv.index[0], end_ts - pd.DateOffset(years=2))
+        sub = piv.loc[start_2y:]
+
+        if "^TNX" in sub.columns:
+            s = sub["^TNX"].dropna()
+            fig.add_trace(go.Scatter(x=s.index, y=s.values, name="10Y 美债 (^TNX)", line={"color": "#ef4444", "width": 2.2}), row=1, col=1)
+        if "DX-Y.NYB" in sub.columns:
+            s = sub["DX-Y.NYB"].dropna()
+            fig.add_trace(go.Scatter(x=s.index, y=s.values, name="美元指数 (DXY)", line={"color": "#2563eb", "width": 2.2}), row=2, col=1)
+        if "^VIX" in sub.columns:
+            s = sub["^VIX"].dropna()
+            fig.add_trace(go.Scatter(x=s.index, y=s.values, name="VIX", line={"color": "#d97706", "width": 2.0}), row=3, col=1)
+            fig.add_hline(y=20, line_dash="dash", line_color="rgba(148,163,184,0.6)", row=3, col=1)
+        if "^VIX3M" in sub.columns:
+            s = sub["^VIX3M"].dropna()
+            fig.add_trace(go.Scatter(x=s.index, y=s.values, name="VIX3M", line={"color": "#7c3aed", "width": 1.5, "dash": "dot"}), row=3, col=1)
+
+        fig.update_xaxes(range=[start_2y, end_ts], gridcolor="rgba(148,163,184,0.18)")
+        fig.update_xaxes(
+            rangeselector={
+                "x": 0,
+                "y": 1.07,
+                "xanchor": "left",
+                "yanchor": "bottom",
+                "buttons": [
+                    {"count": 3, "label": "近3月", "step": "month", "stepmode": "backward"},
+                    {"count": 6, "label": "近6月", "step": "month", "stepmode": "backward"},
+                    {"count": 1, "label": "近1年", "step": "year", "stepmode": "backward"},
+                    {"count": 2, "label": "近2年", "step": "year", "stepmode": "backward"},
+                ],
+            },
+            row=1,
+            col=1,
+        )
+
+    fig.update_layout(
+        height=640,
+        margin={"l": 52, "r": 20, "t": 62, "b": 64},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.08, "x": 0},
+    )
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
+def _build_plotly_inflation_labor_html(macro_df: pd.DataFrame) -> str:
+    """Build 2-row interactive subplot for US Inflation YoY% (CPI / Core CPI / Core PCE) & Unemployment/Fed Rate."""
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.12,
+        subplot_titles=(
+            "美国通胀同比增速 YoY (%) vs 美联储 2.0% 目标",
+            "美国失业率 (%) 与 联邦基金目标利率上限 (%)",
+        ),
+    )
+    if not macro_df.empty:
+        piv = (
+            macro_df.pivot_table(index="obs_date", columns="series_id", values="value", aggfunc="last")
+            .sort_index()
+        )
+        end_ts = piv.index[-1]
+        start_4y = max(piv.index[0], end_ts - pd.DateOffset(years=4))
+
+        for sid, label, color in [
+            ("CPIAUCSL", "总体 CPI 同比", "#ef4444"),
+            ("CPILFESL", "核心 CPI 同比", "#f59e0b"),
+            ("PCEPILFE", "核心 PCE 同比", "#2563eb"),
+        ]:
+            if sid in piv.columns:
+                s = piv[sid].dropna()
+                yoy = (s / s.shift(12) - 1.0) * 100.0
+                yoy = yoy.dropna().loc[start_4y:]
+                if not yoy.empty:
+                    fig.add_trace(
+                        go.Scatter(x=yoy.index, y=yoy.values, name=label, line={"color": color, "width": 2.2}),
+                        row=1,
+                        col=1,
+                    )
+        fig.add_hline(y=2.0, line_dash="dash", line_color="#059669", row=1, col=1)
+
+        if "UNRATE" in piv.columns:
+            u = piv["UNRATE"].dropna().loc[start_4y:]
+            if not u.empty:
+                fig.add_trace(
+                    go.Scatter(x=u.index, y=u.values, name="失业率 UNRATE (%)", line={"color": "#7c3aed", "width": 2.2}),
+                    row=2,
+                    col=1,
+                )
+        if "DFEDTARU" in piv.columns:
+            r = piv["DFEDTARU"].dropna().loc[start_4y:]
+            if not r.empty:
+                fig.add_trace(
+                    go.Scatter(x=r.index, y=r.values, name="联邦基金目标上限 (%)", line={"color": "#0891b2", "width": 1.8, "dash": "dot"}),
+                    row=2,
+                    col=1,
+                )
+
+    fig.update_layout(
+        height=500,
+        margin={"l": 52, "r": 20, "t": 44, "b": 64},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.11, "x": 0},
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
 def build_dashboard_report(
     store: DuckDBStore,
     settings: SettingsConfig,
     universe: UniverseConfig,
     watchlist: WatchlistConfig | None = None,
+    macro_calendar: MacroCalendarConfig | None = None,
     start_date: date | None = date(2016, 1, 1),
     end_date: date | None = None,
     include_macro: bool = True,
@@ -430,7 +575,9 @@ def build_dashboard_report(
     panel = store.load_panel(universe=universe, base_currency=settings.base_currency)
     bars_df = store.read_all_bars()
     watch_df = store.read_watchlist_bars()
+    macro_df = store.read_macro_series()
     macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
+    cal = macro_calendar or load_macro_calendar()
 
     bt = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=True)
     bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
@@ -514,12 +661,21 @@ def build_dashboard_report(
             archive_dir=sig_tmp,
         )
 
+    macro_report = build_macro_monitor_report(
+        macro_df=macro_df,
+        watch_df=watch_df,
+        calendar=cal,
+        alert_cfg=settings.watch_alerts,
+    )
+
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
     cond_stats = _compute_conditional_stats(watch_df)
     archives = _scan_report_archives(reports_root or (project_root() / "reports"))
 
     # Plotly HTML snippets (include Plotly JS once on the landing trend chart)
     trend_plot_html = _build_plotly_recent_trend_html(watch_df)
+    rates_vix_plot_html = _build_plotly_rates_dxy_vix_html(watch_df)
+    inf_labor_plot_html = _build_plotly_inflation_labor_html(macro_df)
     nav_plot_html = _build_plotly_nav_html(results, include_js=False)
     exp_plot_html = _build_plotly_exposure_html(results[0], universe)
 
@@ -575,6 +731,7 @@ def build_dashboard_report(
         "state": state.model_dump(),
         "signals": signal_cards,
         "watch": watch_payload,
+        "macro_monitor": macro_report.model_dump(),
         "correlations": corr_data,
         "conditional": cond_stats,
         "archives": archives,
@@ -703,14 +860,16 @@ def build_dashboard_report(
 
     <nav class="tabs">
       <button class="btn active" data-tab="watch">1. 每日涨跌幅与近1-2年趋势</button>
-      <button class="btn" data-tab="overview">2. 策略回测与净值</button>
-      <button class="btn" data-tab="signals">3. 持仓与调仓信号</button>
-      <button class="btn" data-tab="factors">4. 驱动因子与历史胜率</button>
-      <button class="btn" data-tab="archives">5. 历史报告归档</button>
+      <button class="btn" data-tab="macro">2. 🏛️ 美联储与宏观监测</button>
+      <button class="btn" data-tab="overview">3. 策略回测与净值</button>
+      <button class="btn" data-tab="signals">4. 持仓与调仓信号</button>
+      <button class="btn" data-tab="factors">5. 驱动因子与历史胜率</button>
+      <button class="btn" data-tab="archives">6. 历史报告归档</button>
     </nav>
 
     <!-- Tab 1 (Default Landing): Daily Movers & Recent 1-2Y US/HK Trend -->
     <section id="tab-watch" class="panel active">
+      <div id="fomc-banner" class="card" style="padding:12px 16px"></div>
       <div class="card">
         <h2>美股 &amp; 港股核心指数近 1–2 年趋势对比（相对 2 年起点累计涨跌幅 %）</h2>
         {trend_plot_html}
@@ -754,7 +913,35 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 2: Overview & Backtest -->
+    <!-- Tab 2: Federal Reserve FOMC & US Macro Monitor -->
+    <section id="tab-macro" class="panel">
+      <div id="macro-detail-cards" class="kpi-grid"></div>
+      <div class="card">
+        <h2>🏛️ 宏观重点警报（FOMC / 通胀 / 就业 / 利率 / 美元 / VIX）</h2>
+        <ul id="macro-alert-list" class="alert-list"></ul>
+      </div>
+      <div class="card">
+        <h2>未来美联储 FOMC 议息会议日程（官方 2026–2027 排期）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>会议周期</th><th>决议日 (美东 14:00)</th><th>倒计时</th><th>是否含点阵图 SEP</th><th>备注</th></tr>
+            </thead>
+            <tbody id="fomc-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>10 年期美债收益率 · 美元指数 (DXY) · VIX 恐慌指数近 2 年走势</h2>
+        {rates_vix_plot_html}
+      </div>
+      <div class="card">
+        <h2>美国通胀同比（CPI / 核心 CPI / 核心 PCE）与就业 / 联邦基金利率走势</h2>
+        {inf_labor_plot_html}
+      </div>
+    </section>
+
+    <!-- Tab 3: Overview & Backtest -->
     <section id="tab-overview" class="panel">
       <div class="card">
         <h2>多策略与宏观风控 A/B 绩效对比</h2>
@@ -1093,7 +1280,77 @@ def build_dashboard_report(
       </tr>`).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--muted)">暂无归档文件</td></tr>`;
     }}
 
+    // Render Federal Reserve FOMC & US Macro Tab
+    function renderMacroTab() {{
+      const mm = DATA.macro_monitor || {{}};
+      const fomc = mm.fomc || {{}};
+      const inf = mm.inflation || {{}};
+      const lab = mm.labor_economy || {{}};
+      const mkt = mm.market_macro || {{}};
+      const f = (v, s = "", sign = false) => (v == null ? "N/A" : `${{sign && v > 0 ? "+" : ""}}${{Number(v).toFixed(2)}}${{s}}`);
+
+      const rateStr = (fomc.fed_target_low != null && fomc.fed_target_high != null)
+        ? `${{fomc.fed_target_low.toFixed(2)}}% – ${{fomc.fed_target_high.toFixed(2)}}%` : "N/A";
+      const sepTag = fomc.next_has_sep ? " · 含点阵图 SEP" : "";
+      document.getElementById("fomc-banner").innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:13px">
+          <div><b>🏛️ 下次 FOMC 议息：</b><span class="mono">${{fomc.next_decision_date || "N/A"}}</span>（还有 <b class="mono">${{fomc.days_until_next ?? "N/A"}} 天</b>${{sepTag}}）｜ <b>联邦基金利率：</b><span class="mono">${{rateStr}}</span></div>
+          <div class="sub mono">CPI ${{f(inf.cpi_yoy, "%")}} · 核心PCE ${{f(inf.core_pce_yoy, "%")}} · 失业率 ${{f(lab.unemployment_rate, "%")}} · 10Y美债 ${{f(mkt.tnx_yield, "%")}} · DXY ${{f(mkt.dxy_level)}} · VIX ${{f(mkt.vix_level)}}</div>
+        </div>`;
+
+      const cards = [
+        {{
+          title: "🏛️ 美联储 FOMC 利率与议息",
+          val: rateStr,
+          sub: `下次决议: ${{fomc.next_decision_date || "N/A"}} (剩 ${{fomc.days_until_next ?? "N/A"}} 天${{sepTag}}) · 有效利率 ${{f(fomc.fed_funds_eff, "%")}}`
+        }},
+        {{
+          title: "🔥 美国通胀 (对比 2% 目标)",
+          val: `PCE ${{f(inf.core_pce_yoy, "%")}} / CPI ${{f(inf.cpi_yoy, "%")}}`,
+          sub: `状态: ${{inf.status || "N/A"}} · 核心CPI ${{f(inf.core_cpi_yoy, "%")}} · 截至 ${{inf.cpi_date || "N/A"}}`
+        }},
+        {{
+          title: "👷 就业与经济增长",
+          val: `失业 ${{f(lab.unemployment_rate, "%")}} · 非农 ${{lab.nfp_change_k != null ? (lab.nfp_change_k >= 0 ? "+" : "") + lab.nfp_change_k.toFixed(0) + "k" : "N/A"}}`,
+          sub: `状态: ${{lab.status || "N/A"}} · 初请 ${{lab.initial_claims_k != null ? lab.initial_claims_k.toFixed(1) + "k" : "N/A"}} · 实际GDP ${{f(lab.gdp_qoq_saar, "%", true)}}`
+        }},
+        {{
+          title: "📈 10Y 美债 & 10Y-2Y 利差",
+          val: `${{f(mkt.tnx_yield, "%")}} (${{mkt.yield_curve_state || "N/A"}})`,
+          sub: `20日变动 ${{mkt.tnx_20d_bps != null ? (mkt.tnx_20d_bps >= 0 ? "+" : "") + mkt.tnx_20d_bps.toFixed(0) + " bps" : "N/A"}} · 10Y-2Y 利差 ${{f(mkt.yield_spread_10y2y, "%", true)}}`
+        }},
+        {{
+          title: "💵 美元指数 (DXY)",
+          val: f(mkt.dxy_level),
+          sub: `趋势: ${{mkt.dxy_trend || "N/A"}} · 20日 ${{mkt.dxy_20d_pct != null ? f(mkt.dxy_20d_pct * 100, "%", true) : "N/A"}} · 截至 ${{mkt.dxy_date || "N/A"}}`
+        }},
+        {{
+          title: "⚡ VIX 恐慌指数 & 期限结构",
+          val: `${{f(mkt.vix_level)}} (${{mkt.vix_state || "N/A"}})`,
+          sub: `VIX3M ${{f(mkt.vix3m_level)}} · VIX/VIX3M ${{mkt.vix_term_ratio != null ? mkt.vix_term_ratio.toFixed(3) : "N/A"}} (${{mkt.vix_backwardation ? "⚠️ 倒挂" : "正常升水"}})`
+        }},
+      ];
+      document.getElementById("macro-detail-cards").innerHTML = cards.map(c =>
+        `<div class="card" style="margin:0"><div class="sub">${{c.title}}</div><div class="kpi-val" style="font-size:18px">${{c.val}}</div><div class="sub">${{c.sub}}</div></div>`
+      ).join("");
+
+      const malerts = mm.alerts || [];
+      document.getElementById("macro-alert-list").innerHTML = malerts.length
+        ? malerts.map(a => `<li style="border-left:3px solid ${{a.severity === 'HIGH' ? 'var(--err)' : 'var(--warn)'}}"><b>[${{a.severity}} / ${{a.symbol}}]</b> ${{a.message}}</li>`).join("")
+        : `<li>当前宏观指标处于温和常态区间，无新增宏观警报。</li>`;
+
+      const upcoming = fomc.upcoming_meetings || [];
+      document.getElementById("fomc-tbody").innerHTML = upcoming.length ? upcoming.map(m => `<tr>
+        <td>${{m.start_date}} → ${{m.decision_date}}</td>
+        <td><b>${{m.decision_date}}</b></td>
+        <td>${{m.days_away}} 天</td>
+        <td style="text-align:center">${{m.has_sep ? '<span class="pill bear">含点阵图 SEP</span>' : '<span class="pill neutral">常规会议</span>'}}</td>
+        <td style="font-family:sans-serif">${{m.note}}</td>
+      </tr>`).join("") : `<tr><td colspan="5" style="text-align:center;color:var(--muted)">暂无后续排期</td></tr>`;
+    }}
+
     renderWatchTab();
+    renderMacroTab();
     renderSignalsTab();
     renderFactorsTab();
     renderArchivesTab();

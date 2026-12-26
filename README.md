@@ -26,6 +26,9 @@ uv run quant signal --strategy trend_risk_parity --dry-run
 # 6. Sync & view daily US/HK market digest (indices, VIX/TNX/HYG macro, sector ETFs, megacap leaders)
 uv run quant watch --sync --session all --dry-run
 
+# 6b. Sync & view Fed FOMC, US inflation (CPI/PCE), labor/GDP (NFP/UNRATE/Claims), 10Y/2Y yields, DXY, and VIX term structure
+uv run quant macro --sync --dry-run
+
 # 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
 uv run quant compare --start 2016-01-01 --macro
 

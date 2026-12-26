@@ -9,11 +9,13 @@ import pandas as pd
 from quant_mvp.config import (
     FxPairConfig,
     InstrumentConfig,
+    MacroCalendarConfig,
     UniverseConfig,
     WatchlistConfig,
     project_root,
 )
 from quant_mvp.data.models import BAR_COLUMNS, FX_COLUMNS, MarketPanel
+from quant_mvp.data.providers.fred_provider import MACRO_COLUMNS, FredMacroProvider
 
 
 def _safe_filename(symbol: str) -> str:
@@ -28,10 +30,12 @@ class DuckDBStore:
         self.bars_dir = self.data_dir / "parquet" / "bars"
         self.fx_dir = self.data_dir / "parquet" / "fx"
         self.watchlist_dir = self.data_dir / "parquet" / "watchlist"
+        self.macro_dir = self.data_dir / "parquet" / "macro"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
         self.watchlist_dir.mkdir(parents=True, exist_ok=True)
+        self.macro_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -40,6 +44,60 @@ class DuckDBStore:
 
     def fx_path(self, symbol: str) -> Path:
         return self.fx_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def macro_path(self, series_id: str) -> Path:
+        return self.macro_dir / f"{_safe_filename(series_id)}.parquet"
+
+    def upsert_macro_series(self, series_id: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.macro_path(series_id)
+        incoming = df[MACRO_COLUMNS].copy()
+        incoming["obs_date"] = pd.to_datetime(incoming["obs_date"])
+
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["obs_date"] = pd.to_datetime(existing["obs_date"])
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+
+        merged = (
+            merged.sort_values("obs_date")
+            .drop_duplicates(subset=["series_id", "obs_date"], keep="last")
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_macro_series(
+        self,
+        series_ids: list[str] | None = None,
+        start_date: date | None = None,
+    ) -> pd.DataFrame:
+        files = sorted(self.macro_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=MACRO_COLUMNS)
+
+        m_glob = str(self.macro_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if series_ids:
+            placeholders = ", ".join(["?"] * len(series_ids))
+            clauses.append(f"series_id IN ({placeholders})")
+            params.extend(series_ids)
+        if start_date:
+            clauses.append("obs_date >= ?")
+            params.append(pd.Timestamp(start_date))
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{m_glob}'){where_sql} ORDER BY obs_date, series_id"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["obs_date"] = pd.to_datetime(df["obs_date"])
+        return df
 
     def watchlist_path(self, market: str, symbol: str) -> Path:
         market_dir = self.watchlist_dir / market
@@ -189,6 +247,7 @@ class DuckDBStore:
         bar_files = list(self.bars_dir.glob("*/*.parquet"))
         fx_files = list(self.fx_dir.glob("*.parquet"))
         watch_files = list(self.watchlist_dir.glob("*/*.parquet"))
+        macro_files = list(self.macro_dir.glob("*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -204,6 +263,11 @@ class DuckDBStore:
                 w_glob = str(self.watchlist_dir / "*" / "*.parquet").replace("'", "''")
                 conn.execute(
                     f"CREATE OR REPLACE VIEW v_watchlist AS SELECT * FROM read_parquet('{w_glob}')"
+                )
+            if macro_files:
+                m_glob = str(self.macro_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_macro AS SELECT * FROM read_parquet('{m_glob}')"
                 )
 
     def read_all_bars(
@@ -441,6 +505,26 @@ def sync_universe(
         except Exception as exc:  # noqa: BLE001
             results[pair.symbol] = f"ERROR: {exc}"
 
+    store.refresh_views()
+    return results
+
+
+def sync_macro_series(
+    store: DuckDBStore,
+    macro_calendar: MacroCalendarConfig,
+    start_date: date = date(2016, 1, 1),
+    provider: FredMacroProvider | None = None,
+) -> dict[str, str]:
+    """Fetch official FRED economic & policy series into local DuckDB/Parquet store."""
+    fred = provider or FredMacroProvider()
+    results: dict[str, str] = {}
+    for item in macro_calendar.fred_series:
+        try:
+            df = fred.fetch_series(item.series_id, start_date=start_date)
+            total = store.upsert_macro_series(item.series_id, df)
+            results[item.series_id] = f"ok ({len(df)} fetched, {total} total)"
+        except Exception as exc:  # noqa: BLE001
+            results[item.series_id] = f"ERROR: {exc}"
     store.refresh_views()
     return results
 

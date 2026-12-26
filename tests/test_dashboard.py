@@ -104,6 +104,8 @@ def test_build_dashboard_report_generates_complete_html(
     assert "trend_risk_parity" in content
     assert "tab-overview" in content
     assert "tab-watch" in content
+    assert "tab-macro" in content
+    assert "fomc-banner" in content
     assert "tab-signals" in content
     assert "tab-factors" in content
     assert "tab-archives" in content
