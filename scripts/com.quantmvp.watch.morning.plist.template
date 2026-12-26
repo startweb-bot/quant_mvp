@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  macOS launchd template: Daily US & HK Market Watch (Morning 08:30 CST, Tue-Sat after Mon-Fri US close).
+  macOS launchd template: Daily Morning Full Sync + US/HK Market Watch + HTML Dashboard Rebuild.
+  Runs EVERY DAY at 08:30 local time (after overnight US close; if Mac was asleep, macOS runs it upon wake).
   Install via: ./scripts/install_launchd.sh install
 -->
 <plist version="1.0">
@@ -12,21 +13,26 @@
   <key>WorkingDirectory</key>
   <string>__PROJECT_DIR__</string>
 
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>
     <string>-lc</string>
-    <string>/opt/homebrew/bin/uv run quant watch --sync --session all --notify</string>
+    <string>/opt/homebrew/bin/uv run quant daily --session all --notify</string>
   </array>
 
   <key>StartCalendarInterval</key>
-  <array>
-    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Weekday</key><integer>6</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
-  </array>
+  <dict>
+    <key>Hour</key>
+    <integer>8</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
 
   <key>StandardOutPath</key>
   <string>__PROJECT_DIR__/reports/launchd_watch_morning.out.log</string>

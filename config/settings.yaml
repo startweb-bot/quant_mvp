@@ -74,9 +74,13 @@ execution_guards:
   min_order_notional_base: 2000.0
 
 watch_alerts:
-  index_move_pct: 0.02           # Alert on >= 2% 1d index move
+  index_move_pct: 0.02           # Alert on >= 2% 1d index move (both directions)
   etf_move_pct: 0.03             # Alert on >= 3% 1d sector ETF move
   leader_move_pct: 0.05          # Alert on >= 5% 1d megacap leader move
+  index_gain_alert_pct: 0.015    # Focused US/HK index single-day gain alert (>= +1.5%)
+  us_gain_alert_pct: 0.025       # Focused US ETF/leader single-day gain alert (>= +2.5%)
+  hk_gain_alert_pct: 0.030       # Focused HK ETF/leader single-day gain alert (>= +3.0%)
+  gain_top_n: 5                  # Show Top N single-day gainers per market (US & HK)
   vix_elevated: 22.0
   vix_stress: 30.0
   vix_1d_jump_pct: 0.15

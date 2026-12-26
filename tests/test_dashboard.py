@@ -107,4 +107,6 @@ def test_build_dashboard_report_generates_complete_html(
     assert "tab-signals" in content
     assert "tab-factors" in content
     assert "tab-archives" in content
+    assert "us-hk-gain-watch" in content
+    assert "daily-movers" in content
     assert "^GSPC" in content

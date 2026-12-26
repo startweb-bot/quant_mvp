@@ -1,6 +1,9 @@
 # Quant MVP — Cross-Market Medium/Low-Frequency Quant System
 
-A clean, strictly causal cross-market (US / CN / HK) quantitative research, backtesting, Walk-Forward validation, and signal generation toolkit built for macOS.
+Live Daily Web Dashboard (auto-updated twice daily via GitHub Actions):
+**https://startweb-bot.github.io/quant_mvp/**
+
+A clean, strictly causal cross-market (US / CN / HK) quantitative research, backtesting, Walk-Forward validation, and signal generation toolkit built for macOS and cloud automation.
 
 ## Quick Start
 
@@ -26,7 +29,10 @@ uv run quant watch --sync --session all --dry-run
 # 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
 uv run quant compare --start 2016-01-01 --macro
 
-# 8. Build & open the unified interactive HTML Report Portal (backtests + US/HK watch + signals + factors + archives)
+# 8. One-command daily pipeline (sync all universe + US/HK watchlist + daily digest + rebuild HTML dashboard)
+uv run quant daily --open
+
+# 9. Build & open the unified interactive HTML Report Portal (auto-syncs latest daily data by default; pass --no-sync for offline)
 uv run quant dashboard --open
 # Or serve locally over HTTP:
 uv run quant dashboard --serve --port 8765 --open

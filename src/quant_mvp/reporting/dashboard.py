@@ -32,7 +32,7 @@ def _compute_factor_correlations(
     watch_df: pd.DataFrame,
 ) -> dict[str, dict[str, Any]]:
     """Compute 10Y and recent 3Y weekly return correlations for US & HK indices vs macro factors."""
-    targets = ["^GSPC", "^NDX", "^HSI", "3033.HK"]
+    targets = ["^GSPC", "^NDX", "^SOX", "^HSI", "3033.HK"]
     factor_defs = [
         ("^VIX_diff", "VIX 变动 (^VIX)"),
         ("HYG_IEF", "信用利差 (HYG/IEF)"),
@@ -125,6 +125,11 @@ def _compute_conditional_stats(watch_df: pd.DataFrame) -> list[dict[str, Any]]:
         cond = ((ndx / ndx.rolling(252).max() - 1.0) <= -0.12) & (ndx < ndx.rolling(200).mean())
         specs.append(("纳指 100 (^NDX)", "距 52W 高点回撤 ≥12% 且低于 MA200", ndx, cond))
 
+    if "^SOX" in piv.columns:
+        sox = piv["^SOX"]
+        cond = ((sox / sox.rolling(252).max() - 1.0) <= -0.15) & (sox < sox.rolling(200).mean())
+        specs.append(("费城半导体 (^SOX)", "距 52W 高点回撤 ≥15% 且低于 MA200", sox, cond))
+
     if "^HSI" in piv.columns:
         hsi = piv["^HSI"]
         cond = ((hsi / hsi.rolling(252).max() - 1.0) <= -0.18) & (hsi < hsi.rolling(200).mean())
@@ -203,7 +208,7 @@ def _scan_report_archives(reports_root: Path) -> list[dict[str, str]]:
     return items
 
 
-def _build_plotly_nav_html(results: list[BacktestResult]) -> str:
+def _build_plotly_nav_html(results: list[BacktestResult], include_js: bool = False) -> str:
     primary = results[0]
     fig = make_subplots(
         rows=2,
@@ -245,14 +250,17 @@ def _build_plotly_nav_html(results: list[BacktestResult]) -> str:
             col=1,
         )
 
+    end_ts = primary.nav.index[-1]
+    two_yr_start = max(primary.nav.index[0], end_ts - pd.DateOffset(years=2))
+
     fig.update_layout(
-        height=540,
-        margin={"l": 50, "r": 20, "t": 55, "b": 30},
+        height=580,
+        margin={"l": 52, "r": 20, "t": 72, "b": 68},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font={"color": "#64748b"},
         hovermode="x unified",
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.05, "x": 0},
+        legend={"orientation": "h", "yanchor": "top", "y": -0.10, "x": 0},
         updatemenus=[
             {
                 "type": "buttons",
@@ -260,6 +268,7 @@ def _build_plotly_nav_html(results: list[BacktestResult]) -> str:
                 "x": 1.0,
                 "y": 1.13,
                 "xanchor": "right",
+                "yanchor": "top",
                 "buttons": [
                     {"label": "Linear", "method": "relayout", "args": [{"yaxis.type": "linear"}]},
                     {"label": "Log", "method": "relayout", "args": [{"yaxis.type": "log"}]},
@@ -267,10 +276,98 @@ def _build_plotly_nav_html(results: list[BacktestResult]) -> str:
             }
         ],
     )
-    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    fig.update_xaxes(
+        showgrid=True,
+        gridcolor="rgba(148,163,184,0.18)",
+        range=[two_yr_start, end_ts],
+    )
+    fig.update_xaxes(
+        rangeselector={
+            "x": 0,
+            "y": 1.13,
+            "xanchor": "left",
+            "yanchor": "top",
+            "buttons": [
+                {"count": 3, "label": "近3月", "step": "month", "stepmode": "backward"},
+                {"count": 6, "label": "近6月", "step": "month", "stepmode": "backward"},
+                {"count": 1, "label": "近1年", "step": "year", "stepmode": "backward"},
+                {"count": 2, "label": "近2年", "step": "year", "stepmode": "backward"},
+                {"step": "all", "label": "全部"},
+            ],
+        },
+        row=1,
+        col=1,
+    )
     fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
     fig.update_yaxes(title_text="Growth of 1.0", row=1, col=1)
     fig.update_yaxes(title_text="Drawdown (%)", row=2, col=1)
+    return fig.to_html(full_html=False, include_plotlyjs=include_js)
+
+
+def _build_plotly_recent_trend_html(watch_df: pd.DataFrame) -> str:
+    """Build an interactive 1Y/2Y cumulative % trend chart for core US & HK indices including ^SOX."""
+    fig = go.Figure()
+    focus = [
+        ("^SOX", "费城半导体 (^SOX)", "#ef4444", 2.6),
+        ("^NDX", "纳斯达克 100 (^NDX)", "#2563eb", 2.2),
+        ("^GSPC", "标普 500 (^GSPC)", "#059669", 2.0),
+        ("^HSI", "恒生指数 (^HSI)", "#d97706", 2.0),
+        ("3033.HK", "恒生科技 (3033.HK)", "#7c3aed", 1.8),
+    ]
+    if not watch_df.empty:
+        piv = (
+            watch_df.pivot_table(index="trade_date", columns="symbol", values="adj_close", aggfunc="last")
+            .sort_index()
+            .ffill()
+        )
+        end_ts = piv.index[-1]
+        start_2y = max(piv.index[0], end_ts - pd.DateOffset(years=2))
+        sub = piv.loc[start_2y:]
+
+        for sym, label, color, width in focus:
+            if sym not in sub.columns:
+                continue
+            s = sub[sym].dropna()
+            if len(s) < 2:
+                continue
+            pct_2y = (s / float(s.iloc[0]) - 1.0) * 100.0
+            fig.add_trace(
+                go.Scatter(
+                    x=pct_2y.index,
+                    y=pct_2y.values,
+                    name=label,
+                    mode="lines",
+                    line={"width": width, "color": color},
+                )
+            )
+        fig.update_xaxes(
+            range=[start_2y, end_ts],
+            gridcolor="rgba(148,163,184,0.18)",
+            rangeselector={
+                "x": 0,
+                "y": 1.03,
+                "xanchor": "left",
+                "yanchor": "bottom",
+                "buttons": [
+                    {"count": 1, "label": "近1月", "step": "month", "stepmode": "backward"},
+                    {"count": 3, "label": "近3月", "step": "month", "stepmode": "backward"},
+                    {"count": 6, "label": "近6月", "step": "month", "stepmode": "backward"},
+                    {"count": 1, "label": "近1年", "step": "year", "stepmode": "backward"},
+                    {"count": 2, "label": "近2年", "step": "year", "stepmode": "backward"},
+                ],
+            },
+        )
+    fig.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.5)")
+    fig.update_layout(
+        height=400,
+        margin={"l": 52, "r": 20, "t": 44, "b": 64},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.15, "x": 0},
+        yaxis={"title": "累计涨跌幅 (%)", "gridcolor": "rgba(148,163,184,0.18)"},
+    )
     return fig.to_html(full_html=False, include_plotlyjs=True)
 
 
@@ -304,13 +401,13 @@ def _build_plotly_exposure_html(
             )
         )
     fig.update_layout(
-        title=f"Dynamic Market Exposure (%) — {primary.strategy_name}",
-        height=300,
-        margin={"l": 50, "r": 20, "t": 45, "b": 30},
+        height=310,
+        margin={"l": 52, "r": 20, "t": 16, "b": 58},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font={"color": "#64748b"},
         hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.16, "x": 0},
         yaxis={"range": [0, 105], "title": "Weight (%)", "gridcolor": "rgba(148,163,184,0.18)"},
         xaxis={"gridcolor": "rgba(148,163,184,0.18)"},
     )
@@ -421,12 +518,37 @@ def build_dashboard_report(
     cond_stats = _compute_conditional_stats(watch_df)
     archives = _scan_report_archives(reports_root or (project_root() / "reports"))
 
-    # Plotly HTML snippets
-    nav_plot_html = _build_plotly_nav_html(results)
+    # Plotly HTML snippets (include Plotly JS once on the landing trend chart)
+    trend_plot_html = _build_plotly_recent_trend_html(watch_df)
+    nav_plot_html = _build_plotly_nav_html(results, include_js=False)
     exp_plot_html = _build_plotly_exposure_html(results[0], universe)
 
-    # Serialize dynamic data for client-side tab controls
-    primary_m = results[0].metrics
+    # Top KPI cards: prioritize latest daily closes & 1D moves for ^GSPC, ^NDX, ^SOX, ^HSI
+    watch_by_sym = {r.symbol: r for r in digest.rows} if digest is not None else {}
+    top_cards_html: list[str] = []
+    for sym, label in [
+        ("^GSPC", "标普 500 (^GSPC)"),
+        ("^NDX", "纳斯达克 100 (^NDX)"),
+        ("^SOX", "费城半导体 (^SOX)"),
+        ("^HSI", "恒生指数 (^HSI)"),
+    ]:
+        row = watch_by_sym.get(sym)
+        if row is not None:
+            cls = "pos" if (row.ret_1d or 0) > 0 else ("neg" if (row.ret_1d or 0) < 0 else "")
+            top_cards_html.append(
+                f"<div class='card' style='margin:0'>"
+                f"<div class='sub'>{html.escape(label)} · {row.last_date}</div>"
+                f"<div class='kpi-val {cls}' style='font-size:22px'>{row.last_close:,.2f} "
+                f"<span style='font-size:15px'>({_fmt_pct(row.ret_1d, signed=True)})</span></div>"
+                f"<div class='sub'>5日 {_fmt_pct(row.ret_5d, signed=True)} · 20日 {_fmt_pct(row.ret_20d, signed=True)} · 趋势 <b>{row.trend_state}</b></div>"
+                f"</div>"
+            )
+    if not top_cards_html:
+        primary_m = results[0].metrics
+        top_cards_html = [
+            f"<div class='card' style='margin:0'><div class='sub'>主策略 ({html.escape(results[0].strategy_name)}) CAGR</div><div class='kpi-val pos'>{_fmt_pct(primary_m.cagr)}</div><div class='sub'>总回报 {_fmt_pct(primary_m.total_return)}</div></div>",
+            f"<div class='card' style='margin:0'><div class='sub'>夏普 / 卡玛</div><div class='kpi-val'>{primary_m.sharpe:.2f} / {primary_m.calmar:.2f}</div><div class='sub'>最大回撤 {_fmt_pct(primary_m.max_drawdown)}</div></div>",
+        ]
     kpi_rows_html = []
     for idx, res in enumerate(results):
         m = res.metrics
@@ -576,38 +698,60 @@ def build_dashboard_report(
     </header>
 
     <section class="kpi-grid">
-      <div class="card" style="margin:0">
-        <div class="sub">主策略 ({html.escape(results[0].strategy_name)}) 年化 CAGR</div>
-        <div class="kpi-val pos">{_fmt_pct(primary_m.cagr)}</div>
-        <div class="sub">总回报 {_fmt_pct(primary_m.total_return)} · 波动 {_fmt_pct(primary_m.annual_volatility)}</div>
-      </div>
-      <div class="card" style="margin:0">
-        <div class="sub">夏普比率 / 卡玛比率</div>
-        <div class="kpi-val">{primary_m.sharpe:.2f} / {primary_m.calmar:.2f}</div>
-        <div class="sub">索提诺比率 {primary_m.sortino:.2f}</div>
-      </div>
-      <div class="card" style="margin:0">
-        <div class="sub">全样本最大回撤</div>
-        <div class="kpi-val">{_fmt_pct(primary_m.max_drawdown)}</div>
-        <div class="sub">最长回撤修复 {primary_m.max_dd_duration_days} 天</div>
-      </div>
-      <div class="card" style="margin:0">
-        <div class="sub">当前模拟/实盘权益 ({html.escape(state.base_currency)})</div>
-        <div class="kpi-val">{state.total_equity:,.0f}</div>
-        <div class="sub">已记录持仓标的: {len(state.weights)} 只</div>
-      </div>
+      {''.join(top_cards_html)}
     </section>
 
     <nav class="tabs">
-      <button class="btn active" data-tab="overview">1. 策略回测与净值</button>
-      <button class="btn" data-tab="watch">2. 港美每日行情与异动</button>
+      <button class="btn active" data-tab="watch">1. 每日涨跌幅与近1-2年趋势</button>
+      <button class="btn" data-tab="overview">2. 策略回测与净值</button>
       <button class="btn" data-tab="signals">3. 持仓与调仓信号</button>
       <button class="btn" data-tab="factors">4. 驱动因子与历史胜率</button>
       <button class="btn" data-tab="archives">5. 历史报告归档</button>
     </nav>
 
-    <!-- Tab 1: Overview & Backtest -->
-    <section id="tab-overview" class="panel active">
+    <!-- Tab 1 (Default Landing): Daily Movers & Recent 1-2Y US/HK Trend -->
+    <section id="tab-watch" class="panel active">
+      <div class="card">
+        <h2>美股 &amp; 港股核心指数近 1–2 年趋势对比（相对 2 年起点累计涨跌幅 %）</h2>
+        {trend_plot_html}
+      </div>
+      <div id="macro-cards" class="kpi-grid"></div>
+      <div class="card" id="us-hk-gain-watch">
+        <h2>🚀 美股 &amp; 港股单日涨幅重点检测</h2>
+        <div class="sub" style="margin-bottom:10px">指数 ≥ +{settings.watch_alerts.index_gain_alert_pct * 100:.1f}% · 美股 ETF/龙头 ≥ +{settings.watch_alerts.us_gain_alert_pct * 100:.1f}% · 港股 ETF/龙头 ≥ +{settings.watch_alerts.hk_gain_alert_pct * 100:.1f}% 自动高亮提醒</div>
+        <ul id="gain-alert-list" class="alert-list" style="margin-bottom:12px"></ul>
+        <div id="daily-movers" class="alloc-grid" style="margin-bottom:0"></div>
+      </div>
+      <div class="card">
+        <h2>其他异动预警（大跌 / 放量 / 均线 / 宏观）</h2>
+        <ul id="alert-list" class="alert-list"></ul>
+      </div>
+      <div class="card">
+        <div class="controls">
+          <h2 style="margin:0">美股 &amp; 港股每日涨跌幅与趋势监控表</h2>
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-mkt="ALL">全部</button>
+            <button class="btn" data-mkt="US">美股 US</button>
+            <button class="btn" data-mkt="HK">港股 HK</button>
+            <button class="btn" id="sort-gain-btn">按今日涨幅排序</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th><th>名称</th><th>市场</th><th>最新日期</th><th>收盘价</th>
+                <th>今日涨跌</th><th>5日</th><th>20日</th><th>60日</th><th>52W位置</th><th>趋势</th>
+              </tr>
+            </thead>
+            <tbody id="watch-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Overview & Backtest -->
+    <section id="tab-overview" class="panel">
       <div class="card">
         <h2>多策略与宏观风控 A/B 绩效对比</h2>
         <div class="table-wrap">
@@ -623,37 +767,13 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
-      <div class="card">{nav_plot_html}</div>
-      <div class="card">{exp_plot_html}</div>
-    </section>
-
-    <!-- Tab 2: US/HK Daily Watch -->
-    <section id="tab-watch" class="panel">
-      <div id="macro-cards" class="kpi-grid"></div>
       <div class="card">
-        <h2>异动预警</h2>
-        <ul id="alert-list" class="alert-list"></ul>
+        <h2>策略净值曲线与水下回撤（默认聚焦近 2 年，可一键切换区间与对数坐标）</h2>
+        {nav_plot_html}
       </div>
       <div class="card">
-        <div class="controls">
-          <h2 style="margin:0">美股 &amp; 港股核心标的趋势表</h2>
-          <div style="display:flex; gap:6px">
-            <button class="btn active" data-mkt="ALL">全部</button>
-            <button class="btn" data-mkt="US">美股 US</button>
-            <button class="btn" data-mkt="HK">港股 HK</button>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Symbol</th><th>名称</th><th>市场</th><th>最新日期</th><th>收盘价</th>
-                <th>1日</th><th>5日</th><th>20日</th><th>60日</th><th>52W位置</th><th>趋势</th>
-              </tr>
-            </thead>
-            <tbody id="watch-tbody" class="mono"></tbody>
-          </table>
-        </div>
+        <h2>动态市场仓位分布（{html.escape(results[0].strategy_name)}）</h2>
+        {exp_plot_html}
       </div>
     </section>
 
@@ -783,14 +903,37 @@ def build_dashboard_report(
         `<div class="card" style="margin:0"><div class="sub">${{c.title}}</div><div class="kpi-val" style="font-size:20px">${{c.val}}</div><div class="sub">${{c.sub}}</div></div>`
       ).join("");
 
-      const alerts = DATA.watch.alerts || [];
-      document.getElementById("alert-list").innerHTML = alerts.length
-        ? alerts.map(a => `<li><b>[${{a.severity}} / ${{a.market}}]</b> ${{a.message}}</li>`).join("")
-        : `<li>今日无显著异动（或尚未运行 <code>uv run quant watch --sync</code>）。</li>`;
+      const gainAlerts = DATA.watch.gain_alerts || [];
+      document.getElementById("gain-alert-list").innerHTML = gainAlerts.length
+        ? gainAlerts.map(a => `<li style="border-left:3px solid var(--ok)"><b>[${{a.severity}} / ${{a.market}}]</b> ${{a.message}}</li>`).join("")
+        : `<li class="sub">最新交易日暂未触发美/港单日涨幅阈值预警，下方展示各市场涨幅 Top 榜。</li>`;
 
+      const otherAlerts = (DATA.watch.alerts || []).filter(a => a.alert_type !== "DAILY_GAIN");
+      document.getElementById("alert-list").innerHTML = otherAlerts.length
+        ? otherAlerts.map(a => `<li><b>[${{a.severity}} / ${{a.market}}]</b> ${{a.message}}</li>`).join("")
+        : `<li>今日无其他显著大跌/均线/波动异动。</li>`;
+
+      const nonMacro = (DATA.watch.rows || []).filter(r => r.category !== "macro" && r.ret_1d != null);
+      const usTop = DATA.watch.us_top_gainers || [...nonMacro].filter(r => r.market === "US").sort((a, b) => b.ret_1d - a.ret_1d).slice(0, 5);
+      const hkTop = DATA.watch.hk_top_gainers || [...nonMacro].filter(r => r.market === "HK").sort((a, b) => b.ret_1d - a.ret_1d).slice(0, 5);
+      const sortedDn = [...nonMacro].sort((a, b) => a.ret_1d - b.ret_1d).slice(0, 5);
+      const renderMiniList = list => list.map(r => `<div style="display:flex;justify-content:space-between;font-size:12.5px;margin:4px 0"><span class="mono"><b>${{r.symbol}}</b> <span class="sub">${{r.name}}</span></span><span class="mono">${{fmtPct(r.ret_1d)}}</span></div>`).join("") || '<div class="sub">暂无</div>';
+
+      document.getElementById("daily-movers").innerHTML = [
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">▲ 美股单日涨幅 Top ${{usTop.length}}</div>${{renderMiniList(usTop)}}</div>`,
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">▲ 港股单日涨幅 Top ${{hkTop.length}}</div>${{renderMiniList(hkTop)}}</div>`,
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="neg">▼ 港美单日领跌 Top ${{sortedDn.length}}</div>${{renderMiniList(sortedDn)}}</div>`
+      ].join("");
+
+      let currentMkt = "ALL";
+      let sortByGain = false;
       function renderRows(mkt) {{
+        currentMkt = mkt;
         document.querySelectorAll("[data-mkt]").forEach(b => b.classList.toggle("active", b.dataset.mkt === mkt));
-        const rows = (DATA.watch.rows || []).filter(r => r.category !== "macro" && (mkt === "ALL" || r.market === mkt));
+        let rows = (DATA.watch.rows || []).filter(r => r.category !== "macro" && (mkt === "ALL" || r.market === mkt));
+        if (sortByGain) {{
+          rows = [...rows].sort((a, b) => (b.ret_1d ?? -999) - (a.ret_1d ?? -999));
+        }}
         document.getElementById("watch-tbody").innerHTML = rows.length ? rows.map(r => {{
           const pill = r.trend_state === "BULL" ? "bull" : (r.trend_state === "BEAR" ? "bear" : "neutral");
           const pos52 = r.pos_52w != null ? Math.round(r.pos_52w * 100) + "%" : "N/A";
@@ -810,6 +953,13 @@ def build_dashboard_report(
         }}).join("") : `<tr><td colspan="11" style="text-align:center;color:var(--muted)">暂无监控数据，请先运行 uv run quant watch --sync</td></tr>`;
       }}
       document.querySelectorAll("[data-mkt]").forEach(b => b.addEventListener("click", () => renderRows(b.dataset.mkt)));
+      const sortBtn = document.getElementById("sort-gain-btn");
+      sortBtn.addEventListener("click", () => {{
+        sortByGain = !sortByGain;
+        sortBtn.classList.toggle("active", sortByGain);
+        sortBtn.textContent = sortByGain ? "按今日涨幅排序 ✓" : "按今日涨幅排序";
+        renderRows(currentMkt);
+      }});
       renderRows("ALL");
     }}
 

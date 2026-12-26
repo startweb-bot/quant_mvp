@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  macOS launchd template: Daily Hong Kong Market Close Watch (16:30 CST, Mon-Fri).
+  macOS launchd template: Daily Hong Kong & A-Share Close Update + HTML Dashboard Rebuild (16:30 CST, Mon-Fri).
   Install via: ./scripts/install_launchd.sh install
 -->
 <plist version="1.0">
@@ -12,11 +12,17 @@
   <key>WorkingDirectory</key>
   <string>__PROJECT_DIR__</string>
 
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>
     <string>-lc</string>
-    <string>/opt/homebrew/bin/uv run quant watch --sync --session hk --notify</string>
+    <string>/opt/homebrew/bin/uv run quant daily --session hk --notify</string>
   </array>
 
   <key>StartCalendarInterval</key>

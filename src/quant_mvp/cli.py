@@ -105,10 +105,11 @@ def watch(
     start: str = typer.Option("2016-01-01", help="Start date when --sync is used for initial backfill."),
     end: str | None = typer.Option(None, help="End date (YYYY-MM-DD); defaults to today."),
     full: bool = typer.Option(False, help="Force full refresh when --sync is enabled."),
+    gains_only: bool = typer.Option(False, "--gains-only", help="Print only the focused US & HK single-day gain detector."),
     notify: bool = typer.Option(False, help="Push daily market digest to configured webhooks/SMTP."),
     dry_run: bool = typer.Option(True, help="Preview digest without sending external notifications."),
 ) -> None:
-    """Monitor daily US & Hong Kong indices, macro barometers (VIX/TNX/DXY/HYG), sector ETFs, and leaders."""
+    """Monitor daily US & Hong Kong indices, single-day gainers, macro barometers, sector ETFs, and leaders."""
     session_low = session.lower()
     if session_low not in {"all", "us", "hk"}:
         raise typer.BadParameter("session must be one of: all, us, hk")
@@ -149,15 +150,112 @@ def watch(
         alert_cfg=settings.watch_alerts,
         session=session_low,  # type: ignore[arg-type]
     )
-    console.print(Markdown(digest.markdown_summary))
+    body_md = digest.gains_markdown if gains_only else digest.markdown_summary
+    console.print(Markdown(body_md))
 
-    title = f"Quant MVP 港美股每日行情 ({session_low.upper()})"
+    title = f"Quant MVP 港美股单日涨幅检测 ({session_low.upper()})" if gains_only else f"Quant MVP 港美股每日行情 ({session_low.upper()})"
     if notify:
-        res = dispatch_markdown(title=title, markdown_body=digest.markdown_summary, dry_run=False)
+        res = dispatch_markdown(title=title, markdown_body=body_md, dry_run=False)
         console.print(f"\n[bold]Watch Notification Dispatch:[/bold] {res}")
     elif dry_run:
-        res = dispatch_markdown(title=title, markdown_body=digest.markdown_summary, dry_run=True)
+        res = dispatch_markdown(title=title, markdown_body=body_md, dry_run=True)
         console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
+
+
+def _run_incremental_sync(
+    store: DuckDBStore,
+    universe,
+    watchlist,
+    start_dt: date,
+    end_dt: date,
+    markets_filter: set[str] | None = None,
+    full: bool = False,
+) -> tuple[dict[str, str], dict[str, str]]:
+    providers = build_default_providers()
+    u_res = sync_universe(
+        store=store,
+        universe=universe,
+        providers=providers,
+        start_date=start_dt,
+        end_date=end_dt,
+        full_refresh=full,
+    )
+    w_res = sync_watchlist(
+        store=store,
+        watchlist=watchlist,
+        providers=providers,
+        start_date=start_dt,
+        end_date=end_dt,
+        markets=markets_filter,
+        full_refresh=full,
+    )
+    return u_res, w_res
+
+
+@app.command()
+def daily(
+    session: str = typer.Option("all", help="Watch digest focus: all | us | hk"),
+    start: str = typer.Option("2016-01-01", help="Start date if local store needs initial backfill."),
+    end: str | None = typer.Option(None, help="End date (YYYY-MM-DD); defaults to today."),
+    base_currency: str | None = typer.Option(None, help="Override base currency: CNY | USD"),
+    notify: bool = typer.Option(False, help="Push daily market digest to configured webhooks/SMTP."),
+    open_browser: bool = typer.Option(False, "--open", help="Open updated dashboard in browser after build."),
+) -> None:
+    """Run full daily pipeline: sync universe + US/HK watchlist, generate digest, and rebuild HTML dashboard."""
+    session_low = session.lower()
+    if session_low not in {"all", "us", "hk"}:
+        raise typer.BadParameter("session must be one of: all, us, hk")
+
+    universe = load_universe()
+    settings = load_settings()
+    watchlist = load_watchlist()
+    if base_currency:
+        settings.base_currency = base_currency  # type: ignore[assignment]
+
+    store = DuckDBStore()
+    start_dt = _parse_date(start) or date(2016, 1, 1)
+    end_dt = _parse_date(end) or datetime.now(UTC).date()
+    markets_filter = {"US"} if session_low == "us" else ({"HK"} if session_low == "hk" else None)
+
+    console.print(f"[bold blue]Running daily update ({start_dt} → {end_dt}, session={session_low})...[/bold blue]")
+    u_res, w_res = _run_incremental_sync(
+        store=store,
+        universe=universe,
+        watchlist=watchlist,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        markets_filter=markets_filter,
+    )
+    u_ok = sum(1 for v in u_res.values() if not v.startswith("ERROR"))
+    w_ok = sum(1 for v in w_res.values() if not v.startswith("ERROR"))
+    console.print(f"[green]Synced universe: {u_ok}/{len(u_res)} | watchlist: {w_ok}/{len(w_res)}[/green]")
+
+    watch_df = store.read_watchlist_bars()
+    if not watch_df.empty:
+        digest = build_market_watch_digest(
+            bars_df=watch_df,
+            watchlist=watchlist,
+            alert_cfg=settings.watch_alerts,
+            session=session_low,  # type: ignore[arg-type]
+        )
+        console.print(Markdown(digest.markdown_summary))
+        if notify:
+            title = f"Quant MVP 港美股每日行情 ({session_low.upper()})"
+            res = dispatch_markdown(title=title, markdown_body=digest.markdown_summary, dry_run=False)
+            console.print(f"\n[bold]Daily Notification Dispatch:[/bold] {res}")
+
+    index_path = build_dashboard_report(
+        store=store,
+        settings=settings,
+        universe=universe,
+        watchlist=watchlist,
+        start_date=start_dt,
+        end_date=end_dt,
+        include_macro=True,
+    )
+    console.print(f"\n[bold green]Dashboard updated:[/bold green] {index_path}")
+    if open_browser:
+        webbrowser.open(index_path.resolve().as_uri())
 
 
 @app.command()
@@ -166,11 +264,12 @@ def dashboard(
     end: str | None = typer.Option(None, help="Backtest end date (YYYY-MM-DD)."),
     base_currency: str | None = typer.Option(None, help="Override base currency: CNY | USD"),
     macro: bool = typer.Option(True, "--macro/--no-macro", help="Include MacroRegimeOverlay A/B rows."),
+    sync_data: bool = typer.Option(True, "--sync/--no-sync", help="Incrementally sync latest market data before building."),
     open_browser: bool = typer.Option(False, "--open", help="Open generated dashboard in default browser."),
     serve: bool = typer.Option(False, "--serve", help="Start a local HTTP server for reports/dashboard/."),
     port: int = typer.Option(8765, help="Port used with --serve."),
 ) -> None:
-    """Build the unified interactive HTML report portal (backtests, US/HK watch, signals, factors, archives)."""
+    """Build the unified interactive HTML report portal (auto-syncs latest daily data by default)."""
     universe = load_universe()
     settings = load_settings()
     watchlist = load_watchlist()
@@ -178,8 +277,25 @@ def dashboard(
         settings.base_currency = base_currency  # type: ignore[assignment]
 
     store = DuckDBStore()
-    start_dt = _parse_date(start)
+    start_dt = _parse_date(start) or date(2016, 1, 1)
     end_dt = _parse_date(end)
+
+    if sync_data:
+        sync_end = end_dt or datetime.now(UTC).date()
+        console.print(f"[bold blue]Incrementally syncing latest market & watchlist data (→ {sync_end})...[/bold blue]")
+        try:
+            u_res, w_res = _run_incremental_sync(
+                store=store,
+                universe=universe,
+                watchlist=watchlist,
+                start_dt=start_dt,
+                end_dt=sync_end,
+            )
+            u_ok = sum(1 for v in u_res.values() if not v.startswith("ERROR"))
+            w_ok = sum(1 for v in w_res.values() if not v.startswith("ERROR"))
+            console.print(f"[green]Sync done: universe {u_ok}/{len(u_res)}, watchlist {w_ok}/{len(w_res)}[/green]")
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[yellow]Incremental sync skipped ({exc}); building dashboard from cached DuckDB data.[/yellow]")
 
     console.print("[bold blue]Building unified interactive HTML report portal...[/bold blue]")
     index_path = build_dashboard_report(

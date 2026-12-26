@@ -35,6 +35,7 @@ class MarketAlert(BaseModel):
     symbol: str
     market: str
     category: str
+    alert_type: Literal["DAILY_GAIN", "MOVE", "VOLUME", "TREND", "MACRO"] = "MOVE"
     message: str
 
 
@@ -54,9 +55,13 @@ class MarketWatchDigest(BaseModel):
     generated_at_utc: str
     session: str
     rows: list[WatchQuoteRow] = Field(default_factory=list)
+    us_top_gainers: list[WatchQuoteRow] = Field(default_factory=list)
+    hk_top_gainers: list[WatchQuoteRow] = Field(default_factory=list)
+    gain_alerts: list[MarketAlert] = Field(default_factory=list)
     macro: MacroRegimeSnapshot = Field(default_factory=MacroRegimeSnapshot)
     alerts: list[MarketAlert] = Field(default_factory=list)
     markdown_summary: str = ""
+    gains_markdown: str = ""
 
 
 def _safe_ret(series: pd.Series, lookback: int) -> float | None:
@@ -88,6 +93,7 @@ def build_market_watch_digest(
 
     rows: list[WatchQuoteRow] = []
     alerts: list[MarketAlert] = []
+    gain_alerts: list[MarketAlert] = []
 
     for item in items:
         grp = grouped.get(item.symbol)
@@ -168,20 +174,52 @@ def build_market_watch_digest(
 
         # --- Anomaly alert evaluation ---
         if item.category != "macro":
+            # Focused US & HK single-day gain surge detection
+            if item.market in {"US", "HK"} and ret_1d is not None and ret_1d > 0:
+                gain_thresh = (
+                    alert_cfg.index_gain_alert_pct
+                    if item.category == "index"
+                    else (alert_cfg.us_gain_alert_pct if item.market == "US" else alert_cfg.hk_gain_alert_pct)
+                )
+                if ret_1d >= gain_thresh:
+                    vol_note = f"（量比 {vol_ratio_20d:.1f}x）" if (vol_ratio_20d is not None and vol_ratio_20d >= 1.5) else ""
+                    is_high = ret_1d >= gain_thresh * 1.6 or (vol_ratio_20d is not None and vol_ratio_20d >= alert_cfg.volume_surge_ratio)
+                    g_alert = MarketAlert(
+                        severity="HIGH" if is_high else "MEDIUM",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        alert_type="DAILY_GAIN",
+                        message=f"{item.name} ({item.symbol}) 单日上涨 {ret_1d * 100:+.2f}%{vol_note}（阈值 +{gain_thresh * 100:.1f}%）",
+                    )
+                    gain_alerts.append(g_alert)
+                    alerts.append(g_alert)
+
             move_thresh = (
                 alert_cfg.index_move_pct
                 if item.category == "index"
                 else (alert_cfg.leader_move_pct if item.category == "leader" else alert_cfg.etf_move_pct)
             )
-            if ret_1d is not None and abs(ret_1d) >= move_thresh:
-                direction = "大涨" if ret_1d > 0 else "大跌"
+            if ret_1d is not None and ret_1d <= -move_thresh:
                 alerts.append(
                     MarketAlert(
                         severity="HIGH" if abs(ret_1d) >= move_thresh * 1.5 else "MEDIUM",
                         symbol=item.symbol,
                         market=item.market,
                         category=item.category,
-                        message=f"{item.name} ({item.symbol}) 单日{direction} {ret_1d * 100:+.2f}%",
+                        alert_type="MOVE",
+                        message=f"{item.name} ({item.symbol}) 单日大跌 {ret_1d * 100:+.2f}%",
+                    )
+                )
+            elif ret_1d is not None and ret_1d >= move_thresh and item.market not in {"US", "HK"}:
+                alerts.append(
+                    MarketAlert(
+                        severity="HIGH" if abs(ret_1d) >= move_thresh * 1.5 else "MEDIUM",
+                        symbol=item.symbol,
+                        market=item.market,
+                        category=item.category,
+                        alert_type="MOVE",
+                        message=f"{item.name} ({item.symbol}) 单日大涨 {ret_1d * 100:+.2f}%",
                     )
                 )
             if vol_ratio_20d is not None and vol_ratio_20d >= alert_cfg.volume_surge_ratio and ret_1d is not None and abs(ret_1d) >= 0.02:
@@ -191,6 +229,7 @@ def build_market_watch_digest(
                         symbol=item.symbol,
                         market=item.market,
                         category=item.category,
+                        alert_type="VOLUME",
                         message=f"{item.symbol} 放量异动（量比 {vol_ratio_20d:.1f}x，涨跌 {ret_1d * 100:+.2f}%）",
                     )
                 )
@@ -201,6 +240,7 @@ def build_market_watch_digest(
                         symbol=item.symbol,
                         market=item.market,
                         category=item.category,
+                        alert_type="TREND",
                         message=f"{item.symbol} 向上突破 60 日均线",
                     )
                 )
@@ -211,6 +251,7 @@ def build_market_watch_digest(
                         symbol=item.symbol,
                         market=item.market,
                         category=item.category,
+                        alert_type="TREND",
                         message=f"{item.symbol} 跌破 60 日均线",
                     )
                 )
@@ -221,6 +262,7 @@ def build_market_watch_digest(
                         symbol=item.symbol,
                         market=item.market,
                         category=item.category,
+                        alert_type="TREND",
                         message=f"{item.symbol} 创 52 周新高",
                     )
                 )
@@ -231,20 +273,38 @@ def build_market_watch_digest(
                         symbol=item.symbol,
                         market=item.market,
                         category=item.category,
+                        alert_type="TREND",
                         message=f"{item.symbol} 创 52 周新低",
                     )
                 )
 
+    us_top_gainers = sorted(
+        [r for r in rows if r.market == "US" and r.category != "macro" and r.ret_1d is not None],
+        key=lambda r: float(r.ret_1d or -999.0),
+        reverse=True,
+    )[: alert_cfg.gain_top_n]
+    hk_top_gainers = sorted(
+        [r for r in rows if r.market == "HK" and r.category != "macro" and r.ret_1d is not None],
+        key=lambda r: float(r.ret_1d or -999.0),
+        reverse=True,
+    )[: alert_cfg.gain_top_n]
+    gain_alerts.sort(key=lambda a: (0 if a.severity == "HIGH" else 1, a.market, a.symbol))
+
     macro = _compute_macro_snapshot(grouped, alert_cfg, alerts)
-    md = _render_markdown(now_utc, session, rows, macro, alerts)
+    gains_md = _render_gains_section(us_top_gainers, hk_top_gainers, gain_alerts, alert_cfg)
+    md = _render_markdown(now_utc, session, rows, macro, alerts, gains_md)
 
     digest = MarketWatchDigest(
         generated_at_utc=now_utc.isoformat(),
         session=session,
         rows=rows,
+        us_top_gainers=us_top_gainers,
+        hk_top_gainers=hk_top_gainers,
+        gain_alerts=gain_alerts,
         macro=macro,
         alerts=alerts,
         markdown_summary=md,
+        gains_markdown=gains_md,
     )
 
     out_dir = archive_dir or (project_root() / "reports" / "market_watch")
@@ -347,12 +407,54 @@ def _fmt_pct(v: float | None) -> str:
     return f"{v * 100:+.2f}%" if v is not None else "N/A"
 
 
+def _render_gains_section(
+    us_top: list[WatchQuoteRow],
+    hk_top: list[WatchQuoteRow],
+    gain_alerts: list[MarketAlert],
+    alert_cfg: WatchAlertConfig,
+) -> str:
+    lines = [
+        "#### 🚀 美股 & 港股单日涨幅重点检测",
+        (
+            f"- **触发阈值**：核心指数 ≥ `+{alert_cfg.index_gain_alert_pct * 100:.1f}%` ｜ "
+            f"美股 ETF/龙头 ≥ `+{alert_cfg.us_gain_alert_pct * 100:.1f}%` ｜ "
+            f"港股 ETF/龙头 ≥ `+{alert_cfg.hk_gain_alert_pct * 100:.1f}%`"
+        ),
+    ]
+    if gain_alerts:
+        sev_icon = {"HIGH": "🔥", "MEDIUM": "🚀", "INFO": "📈"}
+        for a in gain_alerts:
+            lines.append(f"- {sev_icon.get(a.severity, '🚀')} `[{a.market}]` {a.message}")
+    else:
+        lines.append("- 今日美/港股暂未触发显著单日涨幅阈值预警。")
+
+    for label, sub in [("美股单日涨幅榜", us_top), ("港股单日涨幅榜", hk_top)]:
+        if not sub:
+            continue
+        lines.extend(
+            [
+                "",
+                f"**{label} (Top {len(sub)})**",
+                "| Symbol | 名称 | 最新日期 | 收盘价 | 单日涨幅 | 5日 | 量比 | 趋势 |",
+                "| :--- | :--- | :---: | ---: | ---: | ---: | ---: | :---: |",
+            ]
+        )
+        for r in sub:
+            vr = f"{r.vol_ratio_20d:.1f}x" if r.vol_ratio_20d is not None else "—"
+            lines.append(
+                f"| `{r.symbol}` | {r.name} | {r.last_date} | {r.last_close:,.2f} | "
+                f"**{_fmt_pct(r.ret_1d)}** | {_fmt_pct(r.ret_5d)} | {vr} | {r.trend_state} |"
+            )
+    return "\n".join(lines)
+
+
 def _render_markdown(
     now_utc: datetime,
     session: str,
     rows: list[WatchQuoteRow],
     macro: MacroRegimeSnapshot,
     alerts: list[MarketAlert],
+    gains_md: str = "",
 ) -> str:
     title_map = {"all": "港股 & 美股每日行情监控简报", "us": "隔夜美股与宏观行情速览", "hk": "港股收盘行情速览"}
     lines = [
@@ -374,13 +476,17 @@ def _render_markdown(
         ),
     ]
 
-    if alerts:
-        lines.extend(["", f"#### 2. 异动预警 ({len(alerts)} 条)"])
+    if gains_md:
+        lines.extend(["", gains_md])
+
+    other_alerts = [a for a in alerts if a.alert_type != "DAILY_GAIN"]
+    if other_alerts:
+        lines.extend(["", f"#### 2. 其他异动预警 ({len(other_alerts)} 条)"])
         sev_icon = {"HIGH": "🔴", "MEDIUM": "🟠", "INFO": "🔵"}
-        for a in alerts[:12]:
+        for a in other_alerts[:12]:
             lines.append(f"- {sev_icon.get(a.severity, '•')} `[{a.market}]` {a.message}")
     else:
-        lines.extend(["", "#### 2. 异动预警", "- 今日无显著价格/波动异动。"])
+        lines.extend(["", "#### 2. 其他异动预警", "- 今日无其他显著大跌/均线/波动异动。"])
 
     sections = [
         ("index", "3. 美/港核心大盘指数"),

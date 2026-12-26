@@ -42,8 +42,37 @@ class AKShareProvider:
         except Exception:  # noqa: BLE001
             pass
 
-        # Fallback to Sina ETF history (unadjusted; adj_factor=1.0)
-        return self._fetch_sina(instrument, start_date, end_date)
+        # Fallback 1: Sina ETF history (unadjusted; adj_factor=1.0)
+        try:
+            df = self._fetch_sina(instrument, start_date, end_date)
+            if not df.empty:
+                return df
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Fallback 2: Yahoo Finance (.SS / .SZ) — ensures reliable A-share ETF sync on overseas CI/Pages runners
+        return self._fetch_yfinance_fallback(instrument, start_date, end_date)
+
+    def _fetch_yfinance_fallback(
+        self,
+        instrument: InstrumentConfig,
+        start_date: date,
+        end_date: date,
+    ) -> pd.DataFrame:
+        from quant_mvp.data.providers.yfinance_provider import YFinanceProvider
+
+        yf_sym = (
+            instrument.symbol.replace(".SH", ".SS")
+            if instrument.symbol.endswith(".SH")
+            else instrument.symbol
+        )
+        proxy_inst = instrument.model_copy(update={"provider_symbol": yf_sym, "provider": "yfinance"})
+        df = YFinanceProvider().fetch_bars(proxy_inst, start_date, end_date)
+        if not df.empty:
+            df = df.copy()
+            df["symbol"] = instrument.symbol
+            df["source"] = "yfinance_cn_fallback"
+        return df
 
     def _fetch_em(
         self,

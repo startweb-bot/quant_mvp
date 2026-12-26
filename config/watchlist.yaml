@@ -34,6 +34,16 @@ items:
     close_tz: America/New_York
     close_time: "16:00"
 
+  - symbol: "^SOX"
+    provider_symbol: "^SOX"
+    name: PHLX Semiconductor Index (费城半导体指数)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: index
+    close_tz: America/New_York
+    close_time: "16:00"
+
   # --- HK Core Indices ---
   - symbol: "^HSI"
     provider_symbol: "^HSI"

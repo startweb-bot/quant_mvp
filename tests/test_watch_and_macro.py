@@ -61,7 +61,7 @@ def _make_watch_bars(
 def test_watchlist_config_and_duckdb_store_roundtrip(tmp_path: Path) -> None:
     wl = load_watchlist()
     syms = wl.by_symbol()
-    assert "^VIX" in syms and "^GSPC" in syms and "^HSI" in syms and "NVDA" in syms and "0700.HK" in syms
+    assert "^VIX" in syms and "^GSPC" in syms and "^SOX" in syms and "^HSI" in syms and "NVDA" in syms and "0700.HK" in syms
 
     store = DuckDBStore(data_dir=tmp_path)
     df = _make_watch_bars("NVDA", "US", "USD", [100.0, 102.0, 104.0, 106.0])
@@ -129,6 +129,10 @@ def test_market_watch_digest_detects_anomalies_and_macro_regime(tmp_path: Path) 
     assert "放量异动" in alert_msgs
     assert "^GSPC" in alert_msgs
     assert "HYG/IEF" in alert_msgs
+    # Focused US/HK single-day gain detection
+    assert any(a.symbol == "0700.HK" and a.alert_type == "DAILY_GAIN" for a in digest.gain_alerts)
+    assert digest.hk_top_gainers[0].symbol == "0700.HK"
+    assert "美股 & 港股单日涨幅重点检测" in digest.gains_markdown
     assert len(list(tmp_path.glob("*.md"))) == 1
     assert len(list(tmp_path.glob("*.json"))) == 1
 

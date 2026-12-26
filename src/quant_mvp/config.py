@@ -103,6 +103,10 @@ class WatchAlertConfig(BaseModel):
     index_move_pct: float = 0.02
     etf_move_pct: float = 0.03
     leader_move_pct: float = 0.05
+    index_gain_alert_pct: float = 0.015
+    us_gain_alert_pct: float = 0.025
+    hk_gain_alert_pct: float = 0.030
+    gain_top_n: int = 5
     vix_elevated: float = 22.0
     vix_stress: float = 30.0
     vix_1d_jump_pct: float = 0.15
