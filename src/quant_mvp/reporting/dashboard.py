@@ -886,6 +886,7 @@ def _build_plotly_winrate_chart_html(cond_stats: list[dict[str, Any]]) -> str:
                 x=meds,
                 mode="markers+text",
                 name="中位数 (P25–P75)",
+                cliponaxis=False,
                 marker={"size": 10, "color": med_colors},
                 text=[f"{m:+.1f}%" for m in meds],
                 textposition="top center",
@@ -1199,16 +1200,34 @@ def _build_plotly_risk_return_scatter_html(results: list[BacktestResult]) -> str
     """Build interactive Risk-Return Efficient Frontier scatter plot (Ann Vol vs CAGR, colored by Sharpe)."""
     fig = go.Figure()
     palette = ["#2563eb", "#0891b2", "#7c3aed", "#d97706", "#64748b", "#059669"]
+    xs = [res.metrics.annual_volatility * 100.0 for res in results]
+    ys = [res.metrics.cagr * 100.0 for res in results]
+    x_min, x_max = (min(xs), max(xs)) if xs else (0.0, 10.0)
+    y_min, y_max = (min(ys), max(ys)) if ys else (0.0, 10.0)
+    x_span = max(2.0, x_max - x_min)
+    y_span = max(2.0, y_max - y_min)
+
     for idx, res in enumerate(results):
         m = res.metrics
+        x_val = m.annual_volatility * 100.0
+        y_val = m.cagr * 100.0
+        # Keep edge labels comfortably inside plot bounds so they never touch axes
+        if x_val <= x_min + x_span * 0.12:
+            tpos = "top right"
+        elif x_val >= x_max - x_span * 0.12:
+            tpos = "top left"
+        else:
+            tpos = "top center"
+
         fig.add_trace(
             go.Scatter(
-                x=[m.annual_volatility * 100.0],
-                y=[m.cagr * 100.0],
+                x=[x_val],
+                y=[y_val],
                 mode="markers+text",
                 name=res.strategy_name,
                 text=[res.strategy_name],
-                textposition="top center",
+                textposition=tpos,
+                cliponaxis=False,
                 marker={
                     "size": max(14, min(30, 12 + max(0.0, m.sharpe) * 10)),
                     "color": palette[idx % len(palette)],
@@ -1225,14 +1244,22 @@ def _build_plotly_risk_return_scatter_html(results: list[BacktestResult]) -> str
             )
         )
     fig.update_layout(
-        height=350,
-        margin={"l": 56, "r": 24, "t": 24, "b": 64},
+        height=370,
+        margin={"l": 64, "r": 32, "t": 32, "b": 60},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font={"color": "#64748b"},
         showlegend=False,
-        xaxis={"title": "年化波动率 Ann Vol (%) ← 越左越稳", "gridcolor": "rgba(148,163,184,0.18)"},
-        yaxis={"title": "年化复合收益 CAGR (%) ↑ 越高越好", "gridcolor": "rgba(148,163,184,0.18)"},
+        xaxis={
+            "title": "年化波动率 Ann Vol (%) ← 越左越稳",
+            "range": [max(0.0, x_min - x_span * 0.18), x_max + x_span * 0.18],
+            "gridcolor": "rgba(148,163,184,0.18)",
+        },
+        yaxis={
+            "title": "年化复合收益 CAGR (%) ↑ 越高越好",
+            "range": [y_min - y_span * 0.20, y_max + y_span * 0.28],
+            "gridcolor": "rgba(148,163,184,0.18)",
+        },
     )
     return fig.to_html(full_html=False, include_plotlyjs=False)
 
