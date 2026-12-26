@@ -1582,16 +1582,16 @@ def build_dashboard_report(
             spark_pos = (vals_60[-1] >= vals_60[0]) if len(vals_60) >= 2 else ((row.ret_20d or 0) >= 0)
             spark_svg = _build_svg_sparkline(vals_60, spark_pos)
             top_cards_html.append(
-                f"<div class='card kpi-card' style='margin:0'>"
-                f"<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:8px'>"
-                f"<div>"
-                f"<div class='sub'>{html.escape(label)} · {row.last_date}</div>"
-                f"<div class='kpi-val {cls}' style='font-size:21px'>{row.last_close:,.2f} "
-                f"<span style='font-size:14px'>({_fmt_pct(row.ret_1d, signed=True)})</span></div>"
+                f"<div class='card kpi-card ticker-tile' style='margin:0'>"
+                f"<div style='display:flex;justify-content:space-between;align-items:center;gap:8px'>"
+                f"<div style='min-width:0'>"
+                f"<div class='sub' style='margin:0;font-size:11.5px'>{html.escape(label)} · {row.last_date}</div>"
+                f"<div class='kpi-val {cls}' style='font-size:19px;margin:2px 0'>{row.last_close:,.2f} "
+                f"<span style='font-size:13px'>({_fmt_pct(row.ret_1d, signed=True)})</span></div>"
                 f"</div>"
                 f"{spark_svg}"
                 f"</div>"
-                f"<div class='sub'>5日 {_fmt_pct(row.ret_5d, signed=True)} · 20日 {_fmt_pct(row.ret_20d, signed=True)} · 趋势 <b>{row.trend_state}</b></div>"
+                f"<div class='sub' style='margin:2px 0 0;font-size:11.5px'>5日 {_fmt_pct(row.ret_5d, signed=True)} · 20日 {_fmt_pct(row.ret_20d, signed=True)} · <b>{row.trend_state}</b></div>"
                 f"</div>"
             )
     if not top_cards_html:
@@ -1729,9 +1729,9 @@ def build_dashboard_report(
   <title>Quant MVP · 交互式量化报告中心</title>
   <style>
     :root {{
-      --bg: #f8fafc;
+      --bg: #f3f5f9;
       --card: #ffffff;
-      --border: #e2e8f0;
+      --border: #e5e9f0;
       --fg: #0f172a;
       --muted: #64748b;
       --primary: #2563eb;
@@ -1739,14 +1739,14 @@ def build_dashboard_report(
       --ok: #059669;
       --warn: #d97706;
       --err: #dc2626;
-      --soft: #f1f5f9;
-      --shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
-      --nav-bg: rgba(248, 250, 252, 0.88);
+      --soft: #eef2f7;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+      --nav-bg: rgba(243, 245, 249, 0.90);
     }}
     [data-theme="dark"] {{
-      --bg: #0b1120;
+      --bg: #080d19;
       --card: #111827;
-      --border: #1f2937;
+      --border: #1e293b;
       --fg: #f1f5f9;
       --muted: #94a3b8;
       --primary: #3b82f6;
@@ -1754,9 +1754,9 @@ def build_dashboard_report(
       --ok: #10b981;
       --warn: #f59e0b;
       --err: #ef4444;
-      --soft: #1e293b;
-      --shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-      --nav-bg: rgba(11, 17, 32, 0.88);
+      --soft: #1a2436;
+      --shadow: 0 2px 10px rgba(0, 0, 0, 0.32);
+      --nav-bg: rgba(8, 13, 25, 0.90);
     }}
     * {{ box-sizing: border-box; }}
     html {{ scroll-behavior: smooth; }}
@@ -1765,59 +1765,87 @@ def build_dashboard_report(
       background: var(--bg);
       color: var(--fg);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
+      font-size: 13.5px;
+      line-height: 1.55;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
     }}
-    .container {{ max-width: 1320px; margin: 0 auto; padding: 22px 20px 64px; }}
+    .container {{ max-width: 1360px; margin: 0 auto; padding: 18px 22px 68px; }}
     header {{
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
-      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
     }}
-    .badges {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }}
+    .badges {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 5px; }}
     .badge {{
-      font-size: 12px; padding: 2px 8px; border-radius: 6px;
+      font-size: 11.5px; padding: 2px 8px; border-radius: 6px;
       background: var(--soft); color: var(--muted); border: 1px solid var(--border);
     }}
-    .badge.primary {{ background: var(--primary); color: var(--primary-fg); border-color: transparent; }}
+    .badge.primary {{ background: var(--primary); color: var(--primary-fg); border-color: transparent; font-weight: 600; }}
     .badge.ok {{ color: var(--ok); }}
-    h1 {{ margin: 0; font-size: 23px; letter-spacing: -0.015em; }}
-    h2 {{ margin: 0 0 12px; font-size: 15px; letter-spacing: -0.005em; }}
-    .sub {{ color: var(--muted); font-size: 12.5px; margin-top: 4px; }}
+    h1 {{ margin: 0; font-size: 21px; letter-spacing: -0.02em; font-weight: 700; }}
+    h2 {{ margin: 0 0 10px; font-size: 15px; letter-spacing: -0.01em; font-weight: 650; }}
+    .sub {{ color: var(--muted); font-size: 12.2px; margin-top: 3px; }}
     .btn {{
-      padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--card); color: var(--fg); cursor: pointer; font-size: 12.5px;
       transition: all 0.15s ease;
     }}
-    .btn:hover {{ border-color: var(--primary); }}
+    .btn:hover {{ border-color: var(--primary); color: var(--primary); }}
     .btn.active {{ background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }}
+    .btn.active:hover {{ color: var(--primary-fg); }}
     .search-input {{
-      padding: 6px 11px; border-radius: 7px; border: 1px solid var(--border);
-      background: var(--bg); color: var(--fg); font-size: 12.5px; min-width: 190px; outline: none;
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--fg); font-size: 12.5px; min-width: 200px; outline: none;
     }}
-    .search-input:focus {{ border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15); }}
-    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }}
+    .search-input:focus {{ border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 12px; margin-bottom: 14px; }}
+    .ticker-strip {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 12px; }}
+    .ticker-tile {{ padding: 11px 14px !important; }}
+    .grid-2 {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }}
+    .grid-2 > .card {{ margin-bottom: 16px; }}
     .card {{
       background: var(--card); border: 1px solid var(--border);
-      border-radius: 12px; padding: 16px 18px; margin-bottom: 16px;
+      border-radius: 14px; padding: 18px 20px; margin-bottom: 16px;
       box-shadow: var(--shadow); transition: border-color 0.15s ease;
     }}
     .kpi-card:hover {{ border-color: var(--primary); }}
-    .kpi-val {{ font-size: 24px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, monospace; margin: 4px 0; }}
+    .kpi-val {{ font-size: 22px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, monospace; margin: 3px 0; letter-spacing: -0.02em; }}
     .tabs {{
       position: sticky; top: 0; z-index: 50;
       display: flex; flex-wrap: wrap; gap: 6px;
-      padding: 10px 0; margin: 0 0 16px;
-      background: var(--nav-bg); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      padding: 10px 0; margin: 0 0 14px;
+      background: var(--nav-bg); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
     }}
+    .tabs .btn {{ padding: 7px 13px; border-radius: 9px; font-weight: 500; }}
+    .sub-tabs-wrap {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }}
+    .sub-tabs {{
+      display: inline-flex; flex-wrap: wrap; gap: 4px;
+      padding: 4px; border-radius: 11px;
+      background: var(--soft); border: 1px solid var(--border);
+    }}
+    .sub-tab-btn {{
+      padding: 6px 13px; border-radius: 8px; border: none;
+      background: transparent; color: var(--muted); cursor: pointer;
+      font-size: 12.5px; font-weight: 500; transition: all 0.15s ease;
+    }}
+    .sub-tab-btn:hover {{ color: var(--fg); }}
+    .sub-tab-btn.active {{
+      background: var(--card); color: var(--primary); font-weight: 650;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+    }}
+    .sub-group {{ display: block; }}
+    .sub-group.hidden-group {{ display: none; }}
     .panel {{ display: none; animation: fadeIn 0.18s ease; }}
     .panel.active {{ display: block; }}
-    @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(3px); }} to {{ opacity: 1; transform: translateY(0); }} }}
-    .table-wrap {{ overflow-x: auto; max-height: 620px; }}
+    @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(4px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+    .table-wrap {{ overflow-x: auto; max-height: 560px; border-radius: 8px; }}
+    .table-wrap::-webkit-scrollbar {{ width: 6px; height: 6px; }}
+    .table-wrap::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,0.35); border-radius: 4px; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
-    th, td {{ padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }}
+    th, td {{ padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }}
     th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) {{ text-align: left; }}
-    th {{ position: sticky; top: 0; z-index: 2; background: var(--soft); color: var(--muted); font-weight: 600; }}
+    th {{ position: sticky; top: 0; z-index: 2; background: var(--soft); color: var(--muted); font-weight: 600; font-size: 12px; }}
     th.sortable {{ cursor: pointer; user-select: none; }}
     th.sortable:hover {{ color: var(--primary); }}
     tbody tr:hover td {{ background: rgba(37, 99, 235, 0.045); }}
@@ -1827,14 +1855,17 @@ def build_dashboard_report(
     .brief-card:hover {{ transform: translateY(-1px); border-color: var(--primary); }}
     #back-to-top {{
       position: fixed; right: 22px; bottom: 22px; z-index: 60;
-      width: 38px; height: 38px; border-radius: 50%;
+      width: 40px; height: 40px; border-radius: 50%;
       border: 1px solid var(--border); background: var(--card); color: var(--fg);
-      box-shadow: 0 4px 12px rgba(0,0,0,0.14); cursor: pointer; font-size: 16px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.14); cursor: pointer; font-size: 16px;
       display: none; align-items: center; justify-content: center;
     }}
     #back-to-top:hover {{ background: var(--primary); color: #fff; border-color: var(--primary); }}
+    @media (max-width: 980px) {{
+      .grid-2 {{ grid-template-columns: 1fr; }}
+    }}
     @media (max-width: 720px) {{
-      .container {{ padding: 14px 12px 48px; }}
+      .container {{ padding: 14px 12px 52px; }}
       .div-bar-row {{ grid-template-columns: 120px 1fr 54px; gap: 6px; }}
       .search-input {{ min-width: 140px; width: 100%; }}
     }}
@@ -1883,12 +1914,13 @@ def build_dashboard_report(
         <h1>跨市场量化报告中心（美股 / 港股 / A 股）</h1>
         <div class="sub">严格因果回测（T 收盘 UTC 截断 → T+1 开盘成交）· 港美每日行情监控 · 持仓信号 · 驱动因子实证</div>
       </div>
-      <div>
-        <button id="theme-btn" class="btn">切换暗色主题</button>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="badge" title="非输入状态下按数字键 1–6 秒切页签">⌨️ 1–6 切页</span>
+        <button id="theme-btn" class="btn">🌙 切换暗色主题</button>
       </div>
     </header>
 
-    <section class="kpi-grid">
+    <section class="ticker-strip">
       {''.join(top_cards_html)}
     </section>
 
@@ -1913,13 +1945,18 @@ def build_dashboard_report(
       <div class="card" id="us-hk-gain-watch">
         <h2>🚀 美股 &amp; 港股单日涨幅重点检测（板块 + 个股）</h2>
         <div class="sub" style="margin-bottom:10px">指数 ≥ +{settings.watch_alerts.index_gain_alert_pct * 100:.1f}% · 美股板块/个股 ≥ +{settings.watch_alerts.us_gain_alert_pct * 100:.1f}% · 港股板块/个股 ≥ +{settings.watch_alerts.hk_gain_alert_pct * 100:.1f}% 自动高亮提醒</div>
-        <ul id="gain-alert-list" class="alert-list" style="margin-bottom:14px"></ul>
-        <div id="sector-heatmap" style="margin-bottom:14px"></div>
+        <div class="grid-2" style="margin-bottom:12px">
+          <div class="alloc-item" style="margin:0">
+            <div style="font-weight:600;font-size:12.5px;margin-bottom:6px" class="pos">🔥 单日涨幅触发预警</div>
+            <ul id="gain-alert-list" class="alert-list"></ul>
+          </div>
+          <div class="alloc-item" style="margin:0">
+            <div style="font-weight:600;font-size:12.5px;margin-bottom:6px" class="warn">⚡ 其他异动预警（大跌 / 放量 / 均线 / 宏观）</div>
+            <ul id="alert-list" class="alert-list"></ul>
+          </div>
+        </div>
+        <div id="sector-heatmap" class="grid-2" style="margin-bottom:14px"></div>
         <div id="daily-movers" class="alloc-grid" style="margin-bottom:0"></div>
-      </div>
-      <div class="card">
-        <h2>其他异动预警（大跌 / 放量 / 均线 / 宏观）</h2>
-        <ul id="alert-list" class="alert-list"></ul>
       </div>
       <div class="card">
         <div class="controls">
@@ -1954,8 +1991,20 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 2: Federal Reserve FOMC, US Macro & Four Earnings Seasons Calendar -->
+    <!-- Tab 2: Federal Reserve FOMC, US Macro, Risk Radar, Earnings Guidance & SEC Hub -->
     <section id="tab-macro" class="panel">
+      <div class="sub-tabs-wrap">
+        <div class="sub-tabs" data-subnav="macro">
+          <button class="sub-tab-btn active" data-sub="radar">🎯 风险雷达 &amp; 倒计时</button>
+          <button class="sub-tab-btn" data-sub="earnings">📊 财报季 &amp; 业绩指引</button>
+          <button class="sub-tab-btn" data-sub="sec">📜 SEC 官方披露</button>
+          <button class="sub-tab-btn" data-sub="fed">🏛️ 美联储利率与通胀</button>
+          <button class="sub-tab-btn" data-sub="ALL">📋 全部展开</button>
+        </div>
+        <span class="sub" style="margin:0">按模块聚焦查看，告别长页滚动</span>
+      </div>
+
+      <div class="sub-group" data-parent="macro" data-group="radar">
       <div class="card" id="events-countdown-section">
         <div class="controls">
           <div>
@@ -2001,7 +2050,9 @@ def build_dashboard_report(
           </div>
         </div>
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="macro" data-group="earnings">
       <div class="card" id="earnings-seasons-section">
         <h2>📅 全年四大财报季与业绩空窗期排期（Q4 / Q1 / Q2 / Q3 滚动日历）</h2>
         <div class="sub" style="margin-bottom:10px">高亮标出当前所处阶段（🔥 财报季高峰期 vs 📭 财报空窗期），清晰追踪下一个打破空窗期的业绩节点</div>
@@ -2070,7 +2121,9 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="macro" data-group="sec">
       <div class="card" id="sec-disclosures-section">
         <div class="controls">
           <div>
@@ -2136,7 +2189,9 @@ def build_dashboard_report(
           </div>
         </div>
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="macro" data-group="fed">
       <div class="card">
         <h2>🏛️ 未来美联储 FOMC 议息会议与静默期排期（官方 2026–2027）</h2>
         <div class="table-wrap">
@@ -2162,10 +2217,21 @@ def build_dashboard_report(
         <h2>美国通胀同比（CPI / 核心 CPI / 核心 PCE）与就业 / 联邦基金利率走势</h2>
         {inf_labor_plot_html}
       </div>
+      </div>
     </section>
 
     <!-- Tab 3: Institutional Backtest & NAV Studio -->
     <section id="tab-overview" class="panel">
+      <div class="sub-tabs-wrap">
+        <div class="sub-tabs" data-subnav="overview">
+          <button class="sub-tab-btn active" data-sub="core">📈 净值、前沿与核心体检</button>
+          <button class="sub-tab-btn" data-sub="cal">📅 年度/月度热力与归因</button>
+          <button class="sub-tab-btn" data-sub="risk">🛡️ 稳定性、回撤与流水</button>
+          <button class="sub-tab-btn" data-sub="ALL">📋 全部展开</button>
+        </div>
+        <span class="sub" style="margin:0">上方一键切换主观察策略，联动全部分析视图</span>
+      </div>
+
       <div class="card" id="bt-health-section">
         <div class="controls">
           <div>
@@ -2178,6 +2244,7 @@ def build_dashboard_report(
         <div id="bt-macro-ab" class="alloc-grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-bottom:0"></div>
       </div>
 
+      <div class="sub-group" data-parent="overview" data-group="core">
       <div class="card">
         <h2>📊 全策略绩效全景对比（含近1年收益、相对60/40超额 Alpha、月度胜率、最长修复天数与交易笔数）</h2>
         <div class="table-wrap">
@@ -2203,7 +2270,9 @@ def build_dashboard_report(
         <h2>🎯 风险–收益前沿对比（左上角 = 高收益 + 低波动最优区，气泡越大夏普越高）</h2>
         {risk_return_plot_html}
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="overview" data-group="cal">
       <div class="card" id="bt-calendar-section">
         <h2>📅 逐年自然年收益横向对比（检验每轮牛熊年份稳定性，绿色正收益 / 红色负收益）</h2>
         <div class="table-wrap" style="margin-bottom:16px">
@@ -2220,7 +2289,13 @@ def build_dashboard_report(
         <div class="sub" style="margin-bottom:10px">拆解策略总收益到底来自美股、A股、港股、现金替代还是多币种汇率变动</div>
         <div id="bt-attribution-bars"></div>
       </div>
+      <div class="card">
+        <h2>动态市场仓位分布（{html.escape(results[0].strategy_name)}）</h2>
+        {exp_plot_html}
+      </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="overview" data-group="risk">
       <div class="card">
         <h2>📉 滚动 1 年收益与滚动夏普稳定性检验（防范单一牛市年份幸存者偏差）</h2>
         {rolling_bt_plot_html}
@@ -2241,11 +2316,6 @@ def build_dashboard_report(
         </div>
       </div>
 
-      <div class="card">
-        <h2>动态市场仓位分布（{html.escape(results[0].strategy_name)}）</h2>
-        {exp_plot_html}
-      </div>
-
       <div class="card" id="bt-trades-section">
         <h2 id="bt-trades-title">🧾 近期 15 笔因果模拟调仓流水（T 收盘决策 → T+1 开盘执行）</h2>
         <div class="table-wrap">
@@ -2260,10 +2330,23 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
+      </div>
     </section>
 
-    <!-- Tab 4: Holdings, Rebalance Signals, 13F Superinvestors & Popular ETF Holdings -->
+    <!-- Tab 4: Holdings, Rebalance Signals, Short Interest, 13F Superinvestors & Popular ETF Holdings -->
     <section id="tab-signals" class="panel">
+      <div class="sub-tabs-wrap">
+        <div class="sub-tabs" data-subnav="signals">
+          <button class="sub-tab-btn active" data-sub="mine">🧭 我的持仓与调仓信号</button>
+          <button class="sub-tab-btn" data-sub="short">🐂🐻 做空比例与多空情绪</button>
+          <button class="sub-tab-btn" data-sub="funds">🏛️ 10 大顶级基金 13F</button>
+          <button class="sub-tab-btn" data-sub="etfs">📦 10 只热门 ETF 重仓</button>
+          <button class="sub-tab-btn" data-sub="ALL">📋 全部展开</button>
+        </div>
+        <span class="sub" style="margin:0">一键切换自有调仓、做空情绪、大空头/顶级机构与热门 ETF</span>
+      </div>
+
+      <div class="sub-group" data-parent="signals" data-group="mine">
       <div class="card">
         <div class="controls">
           <div>
@@ -2294,7 +2377,9 @@ def build_dashboard_report(
           </div>
         </div>
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="signals" data-group="short">
       <div class="card" id="bull-bear-short-section">
         <div class="controls">
           <div>
@@ -2338,7 +2423,9 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="signals" data-group="funds">
       <div class="card" id="inst-13f-section">
         <div class="controls">
           <div>
@@ -2384,7 +2471,9 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="signals" data-group="etfs">
       <div class="card" id="popular-etf-section">
         <div class="controls">
           <div>
@@ -2421,12 +2510,22 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- Tab 5: Vivid Factors & Historical Win-Rate Studio -->
     <section id="tab-factors" class="panel">
       <div id="factor-live-verdict" class="kpi-grid"></div>
+      <div class="sub-tabs-wrap">
+        <div class="sub-tabs" data-subnav="factors">
+          <button class="sub-tab-btn active" data-sub="winrate">🎯 历史胜率与情景卡片</button>
+          <button class="sub-tab-btn" data-sub="drivers">🔥 驱动因子与滚动相关性</button>
+          <button class="sub-tab-btn" data-sub="ALL">📋 全部展开</button>
+        </div>
+        <span class="sub" style="margin:0">默认聚焦实时触发的历史情景胜率，一键切换驱动因子矩阵</span>
+      </div>
 
+      <div class="sub-group hidden-group" data-parent="factors" data-group="drivers">
       <div class="card" id="factor-impact-section">
         <div class="controls">
           <div>
@@ -2460,7 +2559,9 @@ def build_dashboard_report(
         <div class="sub" style="margin-bottom:8px">直观观察宏观主线如何切换（例如美债利率与强美元在不同阶段对股市的压制强弱演变）</div>
         {rolling_corr_plot_html}
       </div>
+      </div>
 
+      <div class="sub-group" data-parent="factors" data-group="winrate">
       <div class="card" id="winrate-studio-section">
         <div class="controls">
           <div>
@@ -2498,6 +2599,7 @@ def build_dashboard_report(
           </table>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- Tab 6: System Data Health, Export & Archives -->
@@ -2505,8 +2607,8 @@ def build_dashboard_report(
       <div class="card" id="data-health-section">
         <div class="controls">
           <div>
-            <h2 style="margin:0">⚙️ 6 大数据管道实时健康体检</h2>
-            <div class="sub">自动核验跨市场 ETF、美港监控池、FRED 宏观、SEC 13F、热门 ETF 与财报日历的新鲜度与覆盖率</div>
+            <h2 style="margin:0">⚙️ 9 大数据管道实时健康体检</h2>
+            <div class="sub">自动核验跨市场 ETF、美港监控池、FRED 宏观、SEC 13F/8-K/Form 4、热门 ETF、2027 风险雷达与做空多空情绪快照</div>
           </div>
           <button id="export-json-btn" class="btn">⬇️ 导出当前页面全量数据 (JSON)</button>
         </div>
@@ -2521,10 +2623,12 @@ def build_dashboard_report(
               <tr><th>用途</th><th>命令</th><th>说明</th></tr>
             </thead>
             <tbody>
-              <tr><td><b>每日一键全量更新</b></td><td class="mono">uv run quant daily --open</td><td>增量同步行情 + FRED + 13F/ETF + 财报并打开网页</td></tr>
-              <tr><td><b>刷新美联储与宏观</b></td><td class="mono">uv run quant macro --sync --dry-run</td><td>拉取 12 项官方 FRED 序列与 FOMC 倒计时</td></tr>
-              <tr><td><b>刷新机构 13F 与 ETF</b></td><td class="mono">uv run quant holdings --sync --dry-run</td><td>拉取 8 大顶级基金 13F 与 10 只热门 ETF 重仓快照</td></tr>
-              <tr><td><b>刷新四大财报季日历</b></td><td class="mono">uv run quant earnings --sync --dry-run</td><td>同步 24 只美/港龙头财报日期、EPS 预期与空窗状态</td></tr>
+              <tr><td><b>每日一键全量更新</b></td><td class="mono">uv run quant daily --open</td><td>增量同步全部 9 大数据管道并自动打开网页门户</td></tr>
+              <tr><td><b>刷新 2027 三大风险雷达</b></td><td class="mono">uv run quant radar --sync --dry-run</td><td>拉取油价/服务业通胀/通胀预期与 5 大云厂季度 CapEx</td></tr>
+              <tr><td><b>刷新 SEC 披露与业绩指引</b></td><td class="mono">uv run quant sec --sync --dry-run</td><td>拉取 10-K/10-Q/8-K/Form 4 及下季/全年指引与毛利率</td></tr>
+              <tr><td><b>刷新做空比例与多空情绪</b></td><td class="mono">uv run quant sentiment --sync --dry-run</td><td>拉取 29 股做空比例、期权 P/C 比与 4M 多空评级变化</td></tr>
+              <tr><td><b>刷新机构 13F 与热门 ETF</b></td><td class="mono">uv run quant holdings --sync --dry-run</td><td>拉取 10 大顶级多空基金 13F 与 10 只热门 ETF 重仓快照</td></tr>
+              <tr><td><b>刷新四大财报季与倒计时</b></td><td class="mono">uv run quant earnings --sync --dry-run</td><td>同步 24 只美/港龙头财报日期、EPS 预期与空窗状态</td></tr>
               <tr><td><b>离线极速重构页面</b></td><td class="mono">uv run quant dashboard --no-sync --open</td><td>直接使用本地 DuckDB 缓存生成 HTML 仪表盘</td></tr>
             </tbody>
           </table>
@@ -2586,8 +2690,31 @@ def build_dashboard_report(
       if (saved === "dark" || saved === "light") applyTheme(saved);
     }} catch (_) {{}}
 
-    // Sticky Tabs + URL hash persistence
-    function activateTab(tabId, scrollTop = false) {{
+    // Sticky Tabs + Sub-Tabs + URL hash persistence (#tab or #tab/sub) + Keyboard 1-6 shortcuts
+    function activateSubTab(tabId, subId, updateHash = true) {{
+      const nav = document.querySelector(`.sub-tabs[data-subnav="${{tabId}}"]`);
+      if (!nav) return;
+      nav.querySelectorAll(".sub-tab-btn").forEach(b => b.classList.toggle("active", b.dataset.sub === subId));
+      document.querySelectorAll(`.sub-group[data-parent="${{tabId}}"]`).forEach(g => {{
+        const show = (subId === "ALL") || (g.dataset.group === subId);
+        g.classList.toggle("hidden-group", !show);
+      }});
+      if (updateHash) {{
+        try {{ history.replaceState(null, "", "#" + tabId + (subId ? "/" + subId : "")); }} catch (_) {{}}
+      }}
+      setTimeout(() => {{
+        window.dispatchEvent(new Event("resize"));
+        if (typeof Plotly !== "undefined") {{
+          document.querySelectorAll(`#tab-${{tabId}} .plotly-graph-div`).forEach(el => {{
+            if (el.offsetParent !== null) {{
+              try {{ Plotly.Plots.resize(el); }} catch (_) {{}}
+            }}
+          }});
+        }}
+      }}, 30);
+    }}
+
+    function activateTab(tabId, scrollTop = false, subId = null) {{
       const btn = document.querySelector(`.tabs .btn[data-tab="${{tabId}}"]`);
       const panel = document.getElementById("tab-" + tabId);
       if (!btn || !panel) return;
@@ -2595,16 +2722,52 @@ def build_dashboard_report(
       document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
       btn.classList.add("active");
       panel.classList.add("active");
-      try {{ history.replaceState(null, "", "#" + tabId); }} catch (_) {{}}
-      window.dispatchEvent(new Event("resize"));
+      if (subId) {{
+        activateSubTab(tabId, subId, false);
+      }}
+      const activeSubBtn = document.querySelector(`.sub-tabs[data-subnav="${{tabId}}"] .sub-tab-btn.active`);
+      const curSub = activeSubBtn ? activeSubBtn.dataset.sub : "";
+      try {{ history.replaceState(null, "", "#" + tabId + (curSub ? "/" + curSub : "")); }} catch (_) {{}}
+      setTimeout(() => {{
+        window.dispatchEvent(new Event("resize"));
+        if (typeof Plotly !== "undefined") {{
+          document.querySelectorAll(`#tab-${{tabId}} .plotly-graph-div`).forEach(el => {{
+            if (el.offsetParent !== null) {{
+              try {{ Plotly.Plots.resize(el); }} catch (_) {{}}
+            }}
+          }});
+        }}
+      }}, 30);
       if (scrollTop) window.scrollTo({{ top: 0, behavior: "smooth" }});
     }}
+
     document.querySelectorAll(".tabs .btn").forEach(btn => {{
       btn.addEventListener("click", () => activateTab(btn.dataset.tab, false));
     }});
-    const initHash = (location.hash || "").replace("#", "");
-    if (initHash && document.getElementById("tab-" + initHash)) {{
-      activateTab(initHash, false);
+    document.querySelectorAll(".sub-tabs").forEach(nav => {{
+      const tabId = nav.dataset.subnav;
+      nav.querySelectorAll(".sub-tab-btn").forEach(btn => {{
+        btn.addEventListener("click", () => activateSubTab(tabId, btn.dataset.sub, true));
+      }});
+    }});
+
+    // Keyboard shortcuts 1-6 to switch primary tabs effortlessly
+    const TAB_ORDER = ["watch", "macro", "overview", "signals", "factors", "archives"];
+    window.addEventListener("keydown", e => {{
+      const tag = (e.target && e.target.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const num = Number(e.key);
+      if (num >= 1 && num <= 6) {{
+        activateTab(TAB_ORDER[num - 1], true);
+      }}
+    }});
+
+    const rawHash = (location.hash || "").replace("#", "");
+    if (rawHash) {{
+      const [hTab, hSub] = rawHash.split("/");
+      if (hTab && document.getElementById("tab-" + hTab)) {{
+        activateTab(hTab, false, hSub || null);
+      }}
     }}
 
     // Floating back-to-top button
@@ -2645,17 +2808,17 @@ def build_dashboard_report(
           </div>
           <div class="sub" style="font-size:11.5px">美股上涨占比 ${{usPct}}% · 港股上涨占比 ${{hkPct}}%</div>
         </div>
-        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('macro', true)">
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('macro', true, 'radar')">
           <div class="sub">⚠️ 2027 风险雷达 &amp; 事件窗口</div>
           <div style="font-size:15px;font-weight:700;margin:4px 0">${{rr.overall_label || ee.market_window_label || "监测中"}} <span class="mono sub">(${{rr.overall_score ?? "—"}}/100)</span></div>
           <div class="sub" style="font-size:11.5px">${{ee.market_window_label || ""}} · 宏观警报 <b>${{(mm.alerts || []).length}}</b> 条 →</div>
         </div>
-        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('signals', true)">
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('signals', true, 'mine')">
           <div class="sub">🧭 量化建议仓位（含宏观风控）</div>
           <div class="mono" style="font-size:16px;font-weight:700;margin:4px 0">风险 ${{( (prefSig.gross_risk_weight ?? 0) * 100 ).toFixed(0)}}% · 现金 ${{( (prefSig.cash_weight ?? 0) * 100 ).toFixed(0)}}%</div>
           <div class="sub" style="font-size:11.5px">指令: 买 ${{prefSig.buy_count ?? 0}} / 卖 ${{prefSig.sell_count ?? 0}} · 宏观系数 ${{(prefSig.macro_scale ?? 1).toFixed(2)}}x →</div>
         </div>
-        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('factors', true)">
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('factors', true, 'winrate')">
           <div class="sub">🎯 历史情景胜率雷达</div>
           <div class="mono" style="font-size:16px;font-weight:700;margin:4px 0">⚡ 正触发 ${{activeCond.size}} / ${{totalCond.size}} 个情景</div>
           <div class="sub" style="font-size:11.5px">点击查看当前触发情景胜率与盈亏分布 →</div>
@@ -3571,11 +3734,7 @@ def build_dashboard_report(
 
       const jumpBtn = document.getElementById("jump-events-btn");
       if (jumpBtn) {{
-        jumpBtn.addEventListener("click", () => {{
-          const macroTabBtn = document.querySelector('.tabs .btn[data-tab="macro"]');
-          if (macroTabBtn) macroTabBtn.click();
-          window.scrollTo({{ top: 0, behavior: "smooth" }});
-        }});
+        jumpBtn.addEventListener("click", () => activateTab("macro", true, "earnings"));
       }}
 
       // Events Countdown & Blackout Center (Tab 2 Top)
@@ -3884,13 +4043,7 @@ def build_dashboard_report(
       document.querySelectorAll("#sec-8k-filters .btn").forEach(b => b.addEventListener("click", () => {{ kFilter = b.dataset.kflt; renderSecTables(); }}));
       document.querySelectorAll("#sec-f4-filters .btn").forEach(b => b.addEventListener("click", () => {{ f4Filter = b.dataset.f4flt; renderSecTables(); }}));
       const jump13fBtn = document.getElementById("jump-13f-btn");
-      if (jump13fBtn) jump13fBtn.addEventListener("click", () => {{
-        activateTab("signals", false);
-        setTimeout(() => {{
-          const el = document.getElementById("inst-13f-section");
-          if (el) el.scrollIntoView({{ behavior: "smooth" }});
-        }}, 60);
-      }});
+      if (jump13fBtn) jump13fBtn.addEventListener("click", () => activateTab("signals", true, "funds"));
       renderSecTables();
 
       const cards = [

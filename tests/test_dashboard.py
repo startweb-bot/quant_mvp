@@ -135,6 +135,9 @@ def test_build_dashboard_report_generates_complete_html(
     assert "data-health-section" in content
     assert "export-json-btn" in content
     assert "back-to-top" in content
+    assert "sub-tabs" in content
+    assert "ticker-strip" in content
+    assert "activateSubTab" in content
     assert "us-hk-gain-watch" in content
     assert "sector-heatmap" in content
     assert "daily-movers" in content
