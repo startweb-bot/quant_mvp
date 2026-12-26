@@ -62,6 +62,7 @@ def test_watchlist_config_and_duckdb_store_roundtrip(tmp_path: Path) -> None:
     wl = load_watchlist()
     syms = wl.by_symbol()
     assert "^VIX" in syms and "^GSPC" in syms and "^SOX" in syms and "^HSI" in syms and "NVDA" in syms and "0700.HK" in syms
+    assert "XLV" in syms and "AVGO" in syms and "0981.HK" in syms and "1211.HK" in syms
 
     store = DuckDBStore(data_dir=tmp_path)
     df = _make_watch_bars("NVDA", "US", "USD", [100.0, 102.0, 104.0, 106.0])

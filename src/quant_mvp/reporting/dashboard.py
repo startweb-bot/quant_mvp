@@ -717,9 +717,10 @@ def build_dashboard_report(
       </div>
       <div id="macro-cards" class="kpi-grid"></div>
       <div class="card" id="us-hk-gain-watch">
-        <h2>🚀 美股 &amp; 港股单日涨幅重点检测</h2>
-        <div class="sub" style="margin-bottom:10px">指数 ≥ +{settings.watch_alerts.index_gain_alert_pct * 100:.1f}% · 美股 ETF/龙头 ≥ +{settings.watch_alerts.us_gain_alert_pct * 100:.1f}% · 港股 ETF/龙头 ≥ +{settings.watch_alerts.hk_gain_alert_pct * 100:.1f}% 自动高亮提醒</div>
-        <ul id="gain-alert-list" class="alert-list" style="margin-bottom:12px"></ul>
+        <h2>🚀 美股 &amp; 港股单日涨幅重点检测（板块 + 个股）</h2>
+        <div class="sub" style="margin-bottom:10px">指数 ≥ +{settings.watch_alerts.index_gain_alert_pct * 100:.1f}% · 美股板块/个股 ≥ +{settings.watch_alerts.us_gain_alert_pct * 100:.1f}% · 港股板块/个股 ≥ +{settings.watch_alerts.hk_gain_alert_pct * 100:.1f}% 自动高亮提醒</div>
+        <ul id="gain-alert-list" class="alert-list" style="margin-bottom:14px"></ul>
+        <div id="sector-heatmap" style="margin-bottom:14px"></div>
         <div id="daily-movers" class="alloc-grid" style="margin-bottom:0"></div>
       </div>
       <div class="card">
@@ -733,6 +734,9 @@ def build_dashboard_report(
             <button class="btn active" data-mkt="ALL">全部</button>
             <button class="btn" data-mkt="US">美股 US</button>
             <button class="btn" data-mkt="HK">港股 HK</button>
+            <button class="btn" data-cat="ALL">全部类型</button>
+            <button class="btn" data-cat="sector_etf">仅板块</button>
+            <button class="btn" data-cat="leader">仅个股</button>
             <button class="btn" id="sort-gain-btn">按今日涨幅排序</button>
           </div>
         </div>
@@ -740,7 +744,7 @@ def build_dashboard_report(
           <table>
             <thead>
               <tr>
-                <th>Symbol</th><th>名称</th><th>市场</th><th>最新日期</th><th>收盘价</th>
+                <th>Symbol</th><th>名称</th><th>板块</th><th>市场</th><th>最新日期</th><th>收盘价</th>
                 <th>今日涨跌</th><th>5日</th><th>20日</th><th>60日</th><th>52W位置</th><th>趋势</th>
               </tr>
             </thead>
@@ -906,31 +910,57 @@ def build_dashboard_report(
       const gainAlerts = DATA.watch.gain_alerts || [];
       document.getElementById("gain-alert-list").innerHTML = gainAlerts.length
         ? gainAlerts.map(a => `<li style="border-left:3px solid var(--ok)"><b>[${{a.severity}} / ${{a.market}}]</b> ${{a.message}}</li>`).join("")
-        : `<li class="sub">最新交易日暂未触发美/港单日涨幅阈值预警，下方展示各市场涨幅 Top 榜。</li>`;
+        : `<li class="sub">最新交易日暂未触发美/港单日涨幅阈值预警，下方展示各市场板块热力图与涨幅 Top 榜。</li>`;
 
       const otherAlerts = (DATA.watch.alerts || []).filter(a => a.alert_type !== "DAILY_GAIN");
       document.getElementById("alert-list").innerHTML = otherAlerts.length
         ? otherAlerts.map(a => `<li><b>[${{a.severity}} / ${{a.market}}]</b> ${{a.message}}</li>`).join("")
         : `<li>今日无其他显著大跌/均线/波动异动。</li>`;
 
-      const nonMacro = (DATA.watch.rows || []).filter(r => r.category !== "macro" && r.ret_1d != null);
-      const usTop = DATA.watch.us_top_gainers || [...nonMacro].filter(r => r.market === "US").sort((a, b) => b.ret_1d - a.ret_1d).slice(0, 5);
-      const hkTop = DATA.watch.hk_top_gainers || [...nonMacro].filter(r => r.market === "HK").sort((a, b) => b.ret_1d - a.ret_1d).slice(0, 5);
-      const sortedDn = [...nonMacro].sort((a, b) => a.ret_1d - b.ret_1d).slice(0, 5);
-      const renderMiniList = list => list.map(r => `<div style="display:flex;justify-content:space-between;font-size:12.5px;margin:4px 0"><span class="mono"><b>${{r.symbol}}</b> <span class="sub">${{r.name}}</span></span><span class="mono">${{fmtPct(r.ret_1d)}}</span></div>`).join("") || '<div class="sub">暂无</div>';
+      const usSecs = DATA.watch.us_top_sectors || [];
+      const hkSecs = DATA.watch.hk_top_sectors || [];
+      const renderHeatTiles = (title, list) => {{
+        if (!list.length) return "";
+        const tiles = list.map(s => {{
+          const v = s.ret_1d || 0;
+          const intensity = Math.min(0.36, 0.08 + Math.abs(v) * 10);
+          const bg = v >= 0 ? `rgba(5,150,105,${{intensity.toFixed(2)}})` : `rgba(220,38,38,${{intensity.toFixed(2)}})`;
+          const sub = s.source_type === "GROUP" ? `领涨 ${{s.leader_symbol}}` : s.symbol;
+          return `<div style="padding:8px 10px;border-radius:7px;border:1px solid var(--border);background:${{bg}}">
+            <div style="font-weight:600;font-size:12.5px">${{s.sector}}</div>
+            <div class="mono" style="font-size:14px;font-weight:700;margin:2px 0">${{fmtPct(v)}}</div>
+            <div class="sub mono" style="font-size:11px">${{sub}}</div>
+          </div>`;
+        }}).join("");
+        return `<div style="margin-bottom:10px"><div style="font-weight:600;font-size:12.5px;margin-bottom:6px">${{title}}</div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:8px">${{tiles}}</div></div>`;
+      }};
+      document.getElementById("sector-heatmap").innerHTML =
+        renderHeatTiles("🇺🇸 美股板块单日涨跌全景（按涨幅排序）", usSecs) +
+        renderHeatTiles("🇭🇰 港股板块单日涨跌全景（板块 ETF + 成分股聚合）", hkSecs);
+
+      const usStocks = DATA.watch.us_top_stocks || [];
+      const hkStocks = DATA.watch.hk_top_stocks || [];
+      const renderSecList = list => list.slice(0, 6).map(s => `<div style="display:flex;justify-content:space-between;font-size:12.5px;margin:4px 0"><span><b>${{s.sector}}</b> <span class="sub mono">${{s.symbol}}</span></span><span class="mono">${{fmtPct(s.ret_1d)}}</span></div>`).join("") || '<div class="sub">暂无</div>';
+      const renderStockList = list => list.slice(0, 6).map(r => `<div style="display:flex;justify-content:space-between;font-size:12.5px;margin:4px 0"><span class="mono"><b>${{r.symbol}}</b> <span class="sub">${{r.name}} · ${{r.sector || ""}}</span></span><span class="mono">${{fmtPct(r.ret_1d)}}</span></div>`).join("") || '<div class="sub">暂无</div>';
 
       document.getElementById("daily-movers").innerHTML = [
-        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">▲ 美股单日涨幅 Top ${{usTop.length}}</div>${{renderMiniList(usTop)}}</div>`,
-        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">▲ 港股单日涨幅 Top ${{hkTop.length}}</div>${{renderMiniList(hkTop)}}</div>`,
-        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="neg">▼ 港美单日领跌 Top ${{sortedDn.length}}</div>${{renderMiniList(sortedDn)}}</div>`
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">🔥 美股涨幅 Top 板块</div>${{renderSecList(usSecs)}}</div>`,
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">🚀 美股涨幅 Top 个股</div>${{renderStockList(usStocks)}}</div>`,
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">🔥 港股涨幅 Top 板块</div>${{renderSecList(hkSecs)}}</div>`,
+        `<div class="alloc-item"><div style="font-weight:600;margin-bottom:6px" class="pos">🚀 港股涨幅 Top 个股</div>${{renderStockList(hkStocks)}}</div>`
       ].join("");
 
       let currentMkt = "ALL";
+      let currentCat = "ALL";
       let sortByGain = false;
-      function renderRows(mkt) {{
-        currentMkt = mkt;
-        document.querySelectorAll("[data-mkt]").forEach(b => b.classList.toggle("active", b.dataset.mkt === mkt));
-        let rows = (DATA.watch.rows || []).filter(r => r.category !== "macro" && (mkt === "ALL" || r.market === mkt));
+      function renderRows() {{
+        document.querySelectorAll("[data-mkt]").forEach(b => b.classList.toggle("active", b.dataset.mkt === currentMkt));
+        document.querySelectorAll("[data-cat]").forEach(b => b.classList.toggle("active", b.dataset.cat === currentCat));
+        let rows = (DATA.watch.rows || []).filter(r =>
+          r.category !== "macro"
+          && (currentMkt === "ALL" || r.market === currentMkt)
+          && (currentCat === "ALL" || r.category === currentCat)
+        );
         if (sortByGain) {{
           rows = [...rows].sort((a, b) => (b.ret_1d ?? -999) - (a.ret_1d ?? -999));
         }}
@@ -940,6 +970,7 @@ def build_dashboard_report(
           return `<tr>
             <td><b>${{r.symbol}}</b></td>
             <td style="font-family:sans-serif">${{r.name}}</td>
+            <td style="font-family:sans-serif;color:var(--muted)">${{r.sector || "—"}}</td>
             <td style="text-align:center">${{r.market}}</td>
             <td style="text-align:center">${{r.last_date}}</td>
             <td>${{Number(r.last_close).toFixed(2)}}</td>
@@ -950,17 +981,18 @@ def build_dashboard_report(
             <td>${{pos52}}</td>
             <td style="text-align:center"><span class="pill ${{pill}}">${{r.trend_state}}</span></td>
           </tr>`;
-        }}).join("") : `<tr><td colspan="11" style="text-align:center;color:var(--muted)">暂无监控数据，请先运行 uv run quant watch --sync</td></tr>`;
+        }}).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--muted)">暂无符合条件的监控数据</td></tr>`;
       }}
-      document.querySelectorAll("[data-mkt]").forEach(b => b.addEventListener("click", () => renderRows(b.dataset.mkt)));
+      document.querySelectorAll("[data-mkt]").forEach(b => b.addEventListener("click", () => {{ currentMkt = b.dataset.mkt; renderRows(); }}));
+      document.querySelectorAll("[data-cat]").forEach(b => b.addEventListener("click", () => {{ currentCat = b.dataset.cat; renderRows(); }}));
       const sortBtn = document.getElementById("sort-gain-btn");
       sortBtn.addEventListener("click", () => {{
         sortByGain = !sortByGain;
         sortBtn.classList.toggle("active", sortByGain);
         sortBtn.textContent = sortByGain ? "按今日涨幅排序 ✓" : "按今日涨幅排序";
-        renderRows(currentMkt);
+        renderRows();
       }});
-      renderRows("ALL");
+      renderRows();
     }}
 
     // Render Signals & Holdings Tab

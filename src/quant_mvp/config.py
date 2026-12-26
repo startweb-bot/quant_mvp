@@ -69,6 +69,7 @@ class WatchItemConfig(BaseModel):
     market: Literal["US", "HK", "CN"]
     currency: Literal["USD", "HKD", "CNY"]
     category: Literal["index", "macro", "sector_etf", "leader"] = "sector_etf"
+    sector: str = ""
     close_tz: str
     close_time: str = "16:00"
 

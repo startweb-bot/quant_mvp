@@ -1,6 +1,6 @@
-# Daily US & Hong Kong market watchlist, macro barometers, sector ETFs, and megacap leaders.
-# Stored separately in data/parquet/watchlist/ (DuckDB view: v_watchlist) so daily monitoring
-# never pollutes the core tradable ETF universe in config/universe.yaml.
+# Daily US & Hong Kong market watchlist: core indices, macro barometers,
+# all 11 US GICS sector ETFs + thematic sectors, and liquid US/HK bellwether stocks.
+# Stored separately in data/parquet/watchlist/ (DuckDB view: v_watchlist).
 
 items:
   # --- US Core Indices ---
@@ -11,6 +11,7 @@ items:
     market: US
     currency: USD
     category: index
+    sector: 美股大盘
     close_tz: America/New_York
     close_time: "16:00"
 
@@ -21,6 +22,7 @@ items:
     market: US
     currency: USD
     category: index
+    sector: 美股科技
     close_tz: America/New_York
     close_time: "16:00"
 
@@ -31,6 +33,7 @@ items:
     market: US
     currency: USD
     category: index
+    sector: 美股大盘
     close_tz: America/New_York
     close_time: "16:00"
 
@@ -41,6 +44,7 @@ items:
     market: US
     currency: USD
     category: index
+    sector: 半导体
     close_tz: America/New_York
     close_time: "16:00"
 
@@ -52,6 +56,7 @@ items:
     market: HK
     currency: HKD
     category: index
+    sector: 港股大盘
     close_tz: Asia/Hong_Kong
     close_time: "16:00"
 
@@ -62,10 +67,11 @@ items:
     market: HK
     currency: HKD
     category: index
+    sector: 港股科技
     close_tz: Asia/Hong_Kong
     close_time: "16:00"
 
-  # --- Macro Risk & Rates Barometers ---
+  # --- Macro Risk, Credit & Rates Barometers ---
   - symbol: "^VIX"
     provider_symbol: "^VIX"
     name: CBOE VIX Volatility Index
@@ -73,6 +79,7 @@ items:
     market: US
     currency: USD
     category: macro
+    sector: 波动率
     close_tz: America/New_York
     close_time: "16:15"
 
@@ -83,6 +90,7 @@ items:
     market: US
     currency: USD
     category: macro
+    sector: 利率
     close_tz: America/New_York
     close_time: "16:00"
 
@@ -93,17 +101,18 @@ items:
     market: US
     currency: USD
     category: macro
+    sector: 汇率
     close_tz: America/New_York
     close_time: "16:00"
 
-  # --- Sector, Credit & Cross-Border ETFs ---
   - symbol: HYG
     provider_symbol: HYG
     name: iShares High Yield Corp Bond ETF
     provider: yfinance
     market: US
     currency: USD
-    category: sector_etf
+    category: macro
+    sector: 信用债
     close_tz: America/New_York
     close_time: "16:00"
 
@@ -113,142 +122,411 @@ items:
     provider: yfinance
     market: US
     currency: USD
-    category: sector_etf
+    category: macro
+    sector: 美债
     close_tz: America/New_York
     close_time: "16:00"
 
-  - symbol: SMH
-    provider_symbol: SMH
-    name: VanEck Semiconductor ETF
-    provider: yfinance
-    market: US
-    currency: USD
-    category: sector_etf
-    close_tz: America/New_York
-    close_time: "16:00"
-
-  - symbol: KWEB
-    provider_symbol: KWEB
-    name: KraneShares China Internet ETF
-    provider: yfinance
-    market: US
-    currency: USD
-    category: sector_etf
-    close_tz: America/New_York
-    close_time: "16:00"
-
+  # --- US All 11 GICS Equity Sector ETFs + Key Thematic Sectors ---
   - symbol: XLK
     provider_symbol: XLK
-    name: Technology Select Sector SPDR
+    name: 科技板块 (Technology)
     provider: yfinance
     market: US
     currency: USD
     category: sector_etf
+    sector: 科技
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: XLF
     provider_symbol: XLF
-    name: Financial Select Sector SPDR
+    name: 金融板块 (Financials)
     provider: yfinance
     market: US
     currency: USD
     category: sector_etf
+    sector: 金融
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: XLE
     provider_symbol: XLE
-    name: Energy Select Sector SPDR
+    name: 能源板块 (Energy)
     provider: yfinance
     market: US
     currency: USD
     category: sector_etf
+    sector: 能源
     close_tz: America/New_York
     close_time: "16:00"
 
+  - symbol: XLV
+    provider_symbol: XLV
+    name: 医疗保健 (Health Care)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 医疗保健
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLY
+    provider_symbol: XLY
+    name: 可选消费 (Consumer Discretionary)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 可选消费
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLP
+    provider_symbol: XLP
+    name: 必需消费 (Consumer Staples)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 必需消费
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLI
+    provider_symbol: XLI
+    name: 工业板块 (Industrials)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 工业
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLC
+    provider_symbol: XLC
+    name: 通信服务 (Communication Services)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 通信服务
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLB
+    provider_symbol: XLB
+    name: 原材料 (Materials)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 原材料
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLU
+    provider_symbol: XLU
+    name: 公用事业 (Utilities)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 公用事业
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XLRE
+    provider_symbol: XLRE
+    name: 房地产 (Real Estate)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 房地产
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: SMH
+    provider_symbol: SMH
+    name: 半导体主题 (Semiconductor ETF)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 半导体
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XBI
+    provider_symbol: XBI
+    name: 生物科技主题 (Biotech ETF)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 生物科技
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: GDX
+    provider_symbol: GDX
+    name: 黄金矿业 (Gold Miners ETF)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 黄金矿业
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: KWEB
+    provider_symbol: KWEB
+    name: 中概互联 (China Internet ETF)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: sector_etf
+    sector: 中概互联
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  # --- HK Sector / Theme ETFs ---
   - symbol: 2800.HK
     provider_symbol: 2800.HK
-    name: Tracker Fund of HK (盈富基金)
+    name: 港股宽基 (盈富基金)
     provider: yfinance
     market: HK
     currency: HKD
     category: sector_etf
+    sector: 港股宽基
     close_tz: Asia/Hong_Kong
     close_time: "16:00"
 
-  # --- US Megacap Leaders ---
+  - symbol: 3110.HK
+    provider_symbol: 3110.HK
+    name: 港股高股息板块 (恒生高股息ETF)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: sector_etf
+    sector: 港股红利
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: 3069.HK
+    provider_symbol: 3069.HK
+    name: 港股生物科技板块 (恒生生科ETF)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: sector_etf
+    sector: 港股医药生物
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  # --- US Active Bellwether Stocks (18 stocks across AI/Tech/Finance/Health/Consumer/Energy) ---
   - symbol: NVDA
     provider_symbol: NVDA
-    name: NVIDIA Corp
+    name: NVIDIA (英伟达)
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 半导体
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: AVGO
+    provider_symbol: AVGO
+    name: Broadcom (博通)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 半导体
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: AMD
+    provider_symbol: AMD
+    name: AMD (超威半导体)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 半导体
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: TSM
+    provider_symbol: TSM
+    name: TSMC ADR (台积电)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 半导体
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: AAPL
     provider_symbol: AAPL
-    name: Apple Inc
+    name: Apple (苹果)
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 科技
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: MSFT
     provider_symbol: MSFT
-    name: Microsoft Corp
+    name: Microsoft (微软)
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 科技
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: GOOGL
     provider_symbol: GOOGL
-    name: Alphabet Inc
+    name: Alphabet (谷歌)
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 通信服务
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: AMZN
     provider_symbol: AMZN
-    name: Amazon.com Inc
+    name: Amazon (亚马逊)
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 可选消费
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: META
     provider_symbol: META
-    name: Meta Platforms Inc
+    name: Meta Platforms
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 通信服务
     close_tz: America/New_York
     close_time: "16:00"
 
   - symbol: TSLA
     provider_symbol: TSLA
-    name: Tesla Inc
+    name: Tesla (特斯拉)
     provider: yfinance
     market: US
     currency: USD
     category: leader
+    sector: 可选消费
     close_tz: America/New_York
     close_time: "16:00"
 
-  # --- HK Tech Leaders ---
+  - symbol: NFLX
+    provider_symbol: NFLX
+    name: Netflix (奈飞)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 通信服务
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: PLTR
+    provider_symbol: PLTR
+    name: Palantir
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 科技
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: ORCL
+    provider_symbol: ORCL
+    name: Oracle (甲骨文)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 科技
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: LLY
+    provider_symbol: LLY
+    name: Eli Lilly (礼来)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 医疗保健
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: UNH
+    provider_symbol: UNH
+    name: UnitedHealth (联合健康)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 医疗保健
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: JPM
+    provider_symbol: JPM
+    name: JPMorgan Chase (摩根大通)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 金融
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: COST
+    provider_symbol: COST
+    name: Costco (好市多)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 必需消费
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  - symbol: XOM
+    provider_symbol: XOM
+    name: Exxon Mobil (埃克森美孚)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: leader
+    sector: 能源
+    close_tz: America/New_York
+    close_time: "16:00"
+
+  # --- HK Active Blue-Chip & Tech Stocks (18 stocks across 6 major HK sectors) ---
   - symbol: "0700.HK"
     provider_symbol: "0700.HK"
     name: 腾讯控股 (Tencent)
@@ -256,6 +534,7 @@ items:
     market: HK
     currency: HKD
     category: leader
+    sector: 互联网科技
     close_tz: Asia/Hong_Kong
     close_time: "16:00"
 
@@ -266,6 +545,7 @@ items:
     market: HK
     currency: HKD
     category: leader
+    sector: 互联网科技
     close_tz: Asia/Hong_Kong
     close_time: "16:00"
 
@@ -276,6 +556,51 @@ items:
     market: HK
     currency: HKD
     category: leader
+    sector: 互联网科技
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "9618.HK"
+    provider_symbol: "9618.HK"
+    name: 京东集团-SW (JD.com)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 互联网科技
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "9999.HK"
+    provider_symbol: "9999.HK"
+    name: 网易-S (NetEase)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 互联网科技
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "9888.HK"
+    provider_symbol: "9888.HK"
+    name: 百度集团-SW (Baidu)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 互联网科技
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "1024.HK"
+    provider_symbol: "1024.HK"
+    name: 快手-W (Kuaishou)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 互联网科技
     close_tz: Asia/Hong_Kong
     close_time: "16:00"
 
@@ -286,5 +611,116 @@ items:
     market: HK
     currency: HKD
     category: leader
+    sector: 半导体硬件
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "0981.HK"
+    provider_symbol: "0981.HK"
+    name: 中芯国际 (SMIC)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 半导体硬件
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "1211.HK"
+    provider_symbol: "1211.HK"
+    name: 比亚迪股份 (BYD)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 新能源车
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "2015.HK"
+    provider_symbol: "2015.HK"
+    name: 理想汽车-W (Li Auto)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 新能源车
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "9868.HK"
+    provider_symbol: "9868.HK"
+    name: 小鹏汽车-W (XPeng)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 新能源车
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "0005.HK"
+    provider_symbol: "0005.HK"
+    name: 汇丰控股 (HSBC)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 金融保险
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "1299.HK"
+    provider_symbol: "1299.HK"
+    name: 友邦保险 (AIA)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 金融保险
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "2318.HK"
+    provider_symbol: "2318.HK"
+    name: 中国平安 (Ping An)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 金融保险
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "0941.HK"
+    provider_symbol: "0941.HK"
+    name: 中国移动 (China Mobile)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 高股息央国企
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "0883.HK"
+    provider_symbol: "0883.HK"
+    name: 中国海洋石油 (CNOOC)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 高股息央国企
+    close_tz: Asia/Hong_Kong
+    close_time: "16:00"
+
+  - symbol: "2269.HK"
+    provider_symbol: "2269.HK"
+    name: 药明生物 (WuXi Bio)
+    provider: yfinance
+    market: HK
+    currency: HKD
+    category: leader
+    sector: 医药生物
     close_tz: Asia/Hong_Kong
     close_time: "16:00"

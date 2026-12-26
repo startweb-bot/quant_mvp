@@ -17,6 +17,7 @@ class WatchQuoteRow(BaseModel):
     name: str
     market: str
     category: str
+    sector: str = ""
     last_date: str
     last_close: float
     ret_1d: float | None = None
@@ -28,6 +29,20 @@ class WatchQuoteRow(BaseModel):
     vol_ratio_20d: float | None = None
     trend_state: Literal["BULL", "NEUTRAL", "BEAR"] = "NEUTRAL"
     ma60_cross: Literal["UP", "DOWN", "NONE"] = "NONE"
+
+
+class SectorPerformanceRow(BaseModel):
+    market: str
+    sector: str
+    symbol: str          # ETF symbol for US sectors, or representative leader symbol for HK aggregated sectors
+    source_type: Literal["ETF", "GROUP"] = "ETF"
+    ret_1d: float
+    ret_5d: float | None = None
+    ret_20d: float | None = None
+    leader_symbol: str = ""
+    leader_ret_1d: float | None = None
+    member_count: int = 1
+    trend_state: Literal["BULL", "NEUTRAL", "BEAR"] = "NEUTRAL"
 
 
 class MarketAlert(BaseModel):
@@ -55,6 +70,10 @@ class MarketWatchDigest(BaseModel):
     generated_at_utc: str
     session: str
     rows: list[WatchQuoteRow] = Field(default_factory=list)
+    us_top_sectors: list[SectorPerformanceRow] = Field(default_factory=list)
+    hk_top_sectors: list[SectorPerformanceRow] = Field(default_factory=list)
+    us_top_stocks: list[WatchQuoteRow] = Field(default_factory=list)
+    hk_top_stocks: list[WatchQuoteRow] = Field(default_factory=list)
     us_top_gainers: list[WatchQuoteRow] = Field(default_factory=list)
     hk_top_gainers: list[WatchQuoteRow] = Field(default_factory=list)
     gain_alerts: list[MarketAlert] = Field(default_factory=list)
@@ -158,6 +177,7 @@ def build_market_watch_digest(
             name=item.name,
             market=item.market,
             category=item.category,
+            sector=item.sector,
             last_date=last_dt,
             last_close=last_close,
             ret_1d=ret_1d,
@@ -278,6 +298,20 @@ def build_market_watch_digest(
                     )
                 )
 
+    us_top_sectors = _compute_sector_rankings(rows, market="US")
+    hk_top_sectors = _compute_sector_rankings(rows, market="HK")
+
+    us_top_stocks = sorted(
+        [r for r in rows if r.market == "US" and r.category == "leader" and r.ret_1d is not None],
+        key=lambda r: float(r.ret_1d or -999.0),
+        reverse=True,
+    )[: max(alert_cfg.gain_top_n, 6)]
+    hk_top_stocks = sorted(
+        [r for r in rows if r.market == "HK" and r.category == "leader" and r.ret_1d is not None],
+        key=lambda r: float(r.ret_1d or -999.0),
+        reverse=True,
+    )[: max(alert_cfg.gain_top_n, 6)]
+
     us_top_gainers = sorted(
         [r for r in rows if r.market == "US" and r.category != "macro" and r.ret_1d is not None],
         key=lambda r: float(r.ret_1d or -999.0),
@@ -291,13 +325,24 @@ def build_market_watch_digest(
     gain_alerts.sort(key=lambda a: (0 if a.severity == "HIGH" else 1, a.market, a.symbol))
 
     macro = _compute_macro_snapshot(grouped, alert_cfg, alerts)
-    gains_md = _render_gains_section(us_top_gainers, hk_top_gainers, gain_alerts, alert_cfg)
+    gains_md = _render_gains_section(
+        us_top_sectors=us_top_sectors,
+        hk_top_sectors=hk_top_sectors,
+        us_top_stocks=us_top_stocks,
+        hk_top_stocks=hk_top_stocks,
+        gain_alerts=gain_alerts,
+        alert_cfg=alert_cfg,
+    )
     md = _render_markdown(now_utc, session, rows, macro, alerts, gains_md)
 
     digest = MarketWatchDigest(
         generated_at_utc=now_utc.isoformat(),
         session=session,
         rows=rows,
+        us_top_sectors=us_top_sectors,
+        hk_top_sectors=hk_top_sectors,
+        us_top_stocks=us_top_stocks,
+        hk_top_stocks=hk_top_stocks,
         us_top_gainers=us_top_gainers,
         hk_top_gainers=hk_top_gainers,
         gain_alerts=gain_alerts,
@@ -407,18 +452,89 @@ def _fmt_pct(v: float | None) -> str:
     return f"{v * 100:+.2f}%" if v is not None else "N/A"
 
 
+def _compute_sector_rankings(rows: list[WatchQuoteRow], market: str) -> list[SectorPerformanceRow]:
+    """Rank daily sector performance for US (GICS & thematic ETFs) and HK (sector ETFs + grouped stock sectors)."""
+    out: list[SectorPerformanceRow] = []
+
+    # 1. Direct sector ETFs (excluding broad HSI tracker 2800.HK so sector rankings stay pure)
+    etf_rows = [
+        r
+        for r in rows
+        if r.market == market
+        and r.category == "sector_etf"
+        and r.ret_1d is not None
+        and r.symbol != "2800.HK"
+    ]
+    for r in etf_rows:
+        out.append(
+            SectorPerformanceRow(
+                market=market,
+                sector=r.sector or r.name,
+                symbol=r.symbol,
+                source_type="ETF",
+                ret_1d=float(r.ret_1d),
+                ret_5d=r.ret_5d,
+                ret_20d=r.ret_20d,
+                leader_symbol=r.symbol,
+                leader_ret_1d=r.ret_1d,
+                member_count=1,
+                trend_state=r.trend_state,
+            )
+        )
+
+    # 2. For HK (or if a market has few sector ETFs), also compute equal-weighted sector breadth from stocks
+    if market == "HK" or not etf_rows:
+        by_sec: dict[str, list[WatchQuoteRow]] = {}
+        for r in rows:
+            if r.market == market and r.category == "leader" and r.sector and r.ret_1d is not None:
+                by_sec.setdefault(r.sector, []).append(r)
+        existing_names = {s.sector for s in out}
+        for sec_name, members in by_sec.items():
+            if sec_name in existing_names:
+                continue
+            avg_1d = float(np.mean([float(m.ret_1d) for m in members]))
+            r5s = [float(m.ret_5d) for m in members if m.ret_5d is not None]
+            r20s = [float(m.ret_20d) for m in members if m.ret_20d is not None]
+            best = max(members, key=lambda m: float(m.ret_1d or -999.0))
+            bull_n = sum(1 for m in members if m.trend_state == "BULL")
+            bear_n = sum(1 for m in members if m.trend_state == "BEAR")
+            t_state: Literal["BULL", "NEUTRAL", "BEAR"] = (
+                "BULL" if bull_n > len(members) / 2 else ("BEAR" if bear_n > len(members) / 2 else "NEUTRAL")
+            )
+            out.append(
+                SectorPerformanceRow(
+                    market=market,
+                    sector=sec_name,
+                    symbol=f"{best.symbol} 等{len(members)}股",
+                    source_type="GROUP",
+                    ret_1d=avg_1d,
+                    ret_5d=float(np.mean(r5s)) if r5s else None,
+                    ret_20d=float(np.mean(r20s)) if r20s else None,
+                    leader_symbol=best.symbol,
+                    leader_ret_1d=best.ret_1d,
+                    member_count=len(members),
+                    trend_state=t_state,
+                )
+            )
+
+    out.sort(key=lambda s: s.ret_1d, reverse=True)
+    return out
+
+
 def _render_gains_section(
-    us_top: list[WatchQuoteRow],
-    hk_top: list[WatchQuoteRow],
+    us_top_sectors: list[SectorPerformanceRow],
+    hk_top_sectors: list[SectorPerformanceRow],
+    us_top_stocks: list[WatchQuoteRow],
+    hk_top_stocks: list[WatchQuoteRow],
     gain_alerts: list[MarketAlert],
     alert_cfg: WatchAlertConfig,
 ) -> str:
     lines = [
-        "#### 🚀 美股 & 港股单日涨幅重点检测",
+        "#### 🚀 美股 & 港股单日涨幅重点检测（板块 + 个股）",
         (
             f"- **触发阈值**：核心指数 ≥ `+{alert_cfg.index_gain_alert_pct * 100:.1f}%` ｜ "
-            f"美股 ETF/龙头 ≥ `+{alert_cfg.us_gain_alert_pct * 100:.1f}%` ｜ "
-            f"港股 ETF/龙头 ≥ `+{alert_cfg.hk_gain_alert_pct * 100:.1f}%`"
+            f"美股板块/个股 ≥ `+{alert_cfg.us_gain_alert_pct * 100:.1f}%` ｜ "
+            f"港股板块/个股 ≥ `+{alert_cfg.hk_gain_alert_pct * 100:.1f}%`"
         ),
     ]
     if gain_alerts:
@@ -428,21 +544,39 @@ def _render_gains_section(
     else:
         lines.append("- 今日美/港股暂未触发显著单日涨幅阈值预警。")
 
-    for label, sub in [("美股单日涨幅榜", us_top), ("港股单日涨幅榜", hk_top)]:
+    for label, secs in [("美股涨幅居前板块", us_top_sectors[:6]), ("港股涨幅居前板块", hk_top_sectors[:6])]:
+        if not secs:
+            continue
+        lines.extend(
+            [
+                "",
+                f"**{label} (Top {len(secs)})**",
+                "| 板块 | 代表标的 | 单日涨幅 | 5日 | 20日 | 领涨/成分 | 趋势 |",
+                "| :--- | :--- | ---: | ---: | ---: | :--- | :---: |",
+            ]
+        )
+        for s in secs:
+            ldr = f"`{s.leader_symbol}` ({_fmt_pct(s.leader_ret_1d)})" if s.source_type == "GROUP" else "ETF"
+            lines.append(
+                f"| **{s.sector}** | `{s.symbol}` | **{_fmt_pct(s.ret_1d)}** | "
+                f"{_fmt_pct(s.ret_5d)} | {_fmt_pct(s.ret_20d)} | {ldr} | {s.trend_state} |"
+            )
+
+    for label, sub in [("美股涨幅居前个股", us_top_stocks[:6]), ("港股涨幅居前个股", hk_top_stocks[:6])]:
         if not sub:
             continue
         lines.extend(
             [
                 "",
                 f"**{label} (Top {len(sub)})**",
-                "| Symbol | 名称 | 最新日期 | 收盘价 | 单日涨幅 | 5日 | 量比 | 趋势 |",
+                "| Symbol | 名称 | 所属板块 | 收盘价 | 单日涨幅 | 5日 | 量比 | 趋势 |",
                 "| :--- | :--- | :---: | ---: | ---: | ---: | ---: | :---: |",
             ]
         )
         for r in sub:
             vr = f"{r.vol_ratio_20d:.1f}x" if r.vol_ratio_20d is not None else "—"
             lines.append(
-                f"| `{r.symbol}` | {r.name} | {r.last_date} | {r.last_close:,.2f} | "
+                f"| `{r.symbol}` | {r.name} | {r.sector or '—'} | {r.last_close:,.2f} | "
                 f"**{_fmt_pct(r.ret_1d)}** | {_fmt_pct(r.ret_5d)} | {vr} | {r.trend_state} |"
             )
     return "\n".join(lines)
