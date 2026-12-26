@@ -125,6 +125,12 @@ def test_build_dashboard_report_generates_complete_html(
     assert "winrate-studio-section" in content
     assert "cond-cards" in content
     assert "tab-archives" in content
+    assert "daily-briefing" in content
+    assert "watch-search" in content
+    assert "fund-xray-search" in content
+    assert "data-health-section" in content
+    assert "export-json-btn" in content
+    assert "back-to-top" in content
     assert "us-hk-gain-watch" in content
     assert "sector-heatmap" in content
     assert "daily-movers" in content

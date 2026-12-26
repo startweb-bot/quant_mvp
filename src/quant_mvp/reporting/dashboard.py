@@ -40,6 +40,37 @@ def _fmt_pct(v: float | None, signed: bool = False) -> str:
     return f"{v * 100:+.2f}%" if signed else f"{v * 100:.2f}%"
 
 
+PLOTLY_HTML_CONFIG: dict[str, Any] = {"displaylogo": False, "responsive": True}
+
+
+def _build_svg_sparkline(values: list[float], is_positive: bool) -> str:
+    """Render a crisp inline 60-day SVG sparkline with soft area gradient fill."""
+    clean = [float(v) for v in values if v is not None and np.isfinite(v)]
+    if len(clean) < 2:
+        return ""
+    w, h, pad = 108.0, 32.0, 2.5
+    lo, hi = min(clean), max(clean)
+    span = hi - lo if (hi - lo) > 1e-9 else 1.0
+    pts: list[tuple[float, float]] = []
+    n = len(clean)
+    for i, v in enumerate(clean):
+        x = pad + (w - 2 * pad) * (i / (n - 1))
+        y = h - pad - (h - 2 * pad) * ((v - lo) / span)
+        pts.append((x, y))
+    poly_pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    area_pts = f"{pts[0][0]:.1f},{h:.1f} {poly_pts} {pts[-1][0]:.1f},{h:.1f}"
+    stroke = "#059669" if is_positive else "#dc2626"
+    fill = "rgba(5,150,105,0.14)" if is_positive else "rgba(220,38,38,0.14)"
+    lx, ly = pts[-1]
+    return (
+        f"<svg width='108' height='32' viewBox='0 0 108 32' style='flex-shrink:0;overflow:visible' aria-hidden='true'>"
+        f"<polygon points='{area_pts}' fill='{fill}'/>"
+        f"<polyline points='{poly_pts}' fill='none' stroke='{stroke}' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/>"
+        f"<circle cx='{lx:.1f}' cy='{ly:.1f}' r='2.4' fill='{stroke}'/>"
+        f"</svg>"
+    )
+
+
 def _compute_factor_correlations(
     store: DuckDBStore,
     bars_df: pd.DataFrame,
@@ -482,7 +513,7 @@ def _build_plotly_nav_html(results: list[BacktestResult], include_js: bool = Fal
     fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
     fig.update_yaxes(title_text="Growth of 1.0", row=1, col=1)
     fig.update_yaxes(title_text="Drawdown (%)", row=2, col=1)
-    return fig.to_html(full_html=False, include_plotlyjs=include_js)
+    return fig.to_html(full_html=False, include_plotlyjs=include_js, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_recent_trend_html(watch_df: pd.DataFrame) -> str:
@@ -549,7 +580,7 @@ def _build_plotly_recent_trend_html(watch_df: pd.DataFrame) -> str:
         legend={"orientation": "h", "yanchor": "top", "y": -0.15, "x": 0},
         yaxis={"title": "累计涨跌幅 (%)", "gridcolor": "rgba(148,163,184,0.18)"},
     )
-    return fig.to_html(full_html=False, include_plotlyjs=True)
+    return fig.to_html(full_html=False, include_plotlyjs=True, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_exposure_html(
@@ -592,7 +623,7 @@ def _build_plotly_exposure_html(
         yaxis={"range": [0, 105], "title": "Weight (%)", "gridcolor": "rgba(148,163,184,0.18)"},
         xaxis={"gridcolor": "rgba(148,163,184,0.18)"},
     )
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_rates_dxy_vix_html(watch_df: pd.DataFrame) -> str:
@@ -660,7 +691,7 @@ def _build_plotly_rates_dxy_vix_html(watch_df: pd.DataFrame) -> str:
         legend={"orientation": "h", "yanchor": "top", "y": -0.08, "x": 0},
     )
     fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_inflation_labor_html(macro_df: pd.DataFrame) -> str:
@@ -728,7 +759,7 @@ def _build_plotly_inflation_labor_html(macro_df: pd.DataFrame) -> str:
     )
     fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
     fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_rolling_corr_html(
@@ -835,7 +866,7 @@ def _build_plotly_rolling_corr_html(
     )
     fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
     fig.update_yaxes(range=[-1.0, 1.0], showgrid=True, gridcolor="rgba(148,163,184,0.18)")
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_winrate_chart_html(cond_stats: list[dict[str, Any]]) -> str:
@@ -917,7 +948,7 @@ def _build_plotly_winrate_chart_html(cond_stats: list[dict[str, Any]]) -> str:
     fig.update_xaxes(range=[0, 112], showgrid=True, gridcolor="rgba(148,163,184,0.18)", row=1, col=1)
     fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)", row=1, col=2)
     fig.update_yaxes(showgrid=False)
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def _extract_top_drawdowns(
@@ -1261,7 +1292,7 @@ def _build_plotly_risk_return_scatter_html(results: list[BacktestResult]) -> str
             "gridcolor": "rgba(148,163,184,0.18)",
         },
     )
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def _build_plotly_rolling_backtest_html(results: list[BacktestResult]) -> str:
@@ -1336,7 +1367,7 @@ def _build_plotly_rolling_backtest_html(results: list[BacktestResult]) -> str:
     )
     fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
     fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
-    return fig.to_html(full_html=False, include_plotlyjs=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOTLY_HTML_CONFIG)
 
 
 def build_dashboard_report(
@@ -1495,8 +1526,15 @@ def build_dashboard_report(
     rolling_bt_plot_html = _build_plotly_rolling_backtest_html(results)
     exp_plot_html = _build_plotly_exposure_html(results[0], universe)
 
-    # Top KPI cards: prioritize latest daily closes & 1D moves for ^GSPC, ^NDX, ^SOX, ^HSI
+    # Top KPI cards: prioritize latest daily closes & 1D moves + 60D inline SVG sparklines
     watch_by_sym = {r.symbol: r for r in digest.rows} if digest is not None else {}
+    spark_series: dict[str, list[float]] = {}
+    if not watch_df.empty:
+        for sym in ("^GSPC", "^NDX", "^SOX", "^HSI"):
+            sub_s = watch_df[watch_df["symbol"] == sym].sort_values("trade_date")["adj_close"].dropna().tail(60)
+            if len(sub_s) >= 2:
+                spark_series[sym] = [float(x) for x in sub_s.tolist()]
+
     top_cards_html: list[str] = []
     for sym, label in [
         ("^GSPC", "标普 500 (^GSPC)"),
@@ -1507,11 +1545,19 @@ def build_dashboard_report(
         row = watch_by_sym.get(sym)
         if row is not None:
             cls = "pos" if (row.ret_1d or 0) > 0 else ("neg" if (row.ret_1d or 0) < 0 else "")
+            vals_60 = spark_series.get(sym, [])
+            spark_pos = (vals_60[-1] >= vals_60[0]) if len(vals_60) >= 2 else ((row.ret_20d or 0) >= 0)
+            spark_svg = _build_svg_sparkline(vals_60, spark_pos)
             top_cards_html.append(
-                f"<div class='card' style='margin:0'>"
+                f"<div class='card kpi-card' style='margin:0'>"
+                f"<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:8px'>"
+                f"<div>"
                 f"<div class='sub'>{html.escape(label)} · {row.last_date}</div>"
-                f"<div class='kpi-val {cls}' style='font-size:22px'>{row.last_close:,.2f} "
-                f"<span style='font-size:15px'>({_fmt_pct(row.ret_1d, signed=True)})</span></div>"
+                f"<div class='kpi-val {cls}' style='font-size:21px'>{row.last_close:,.2f} "
+                f"<span style='font-size:14px'>({_fmt_pct(row.ret_1d, signed=True)})</span></div>"
+                f"</div>"
+                f"{spark_svg}"
+                f"</div>"
                 f"<div class='sub'>5日 {_fmt_pct(row.ret_5d, signed=True)} · 20日 {_fmt_pct(row.ret_20d, signed=True)} · 趋势 <b>{row.trend_state}</b></div>"
                 f"</div>"
             )
@@ -1551,9 +1597,59 @@ def build_dashboard_report(
             f"</tr>"
         )
 
+    generated_ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    latest_bar_date = panel.dates[-1].strftime("%Y-%m-%d")
+
+    data_health = [
+        {
+            "name": "跨市场核心 ETF / FX",
+            "status": "OK" if not bars_df.empty else "EMPTY",
+            "count": f"{int(bars_df['symbol'].nunique()) if not bars_df.empty else 0} 只标的",
+            "latest": latest_bar_date,
+            "detail": "美/港/A 股回测与调仓基础仓",
+        },
+        {
+            "name": "美股 & 港股行情监控池",
+            "status": "OK" if not watch_df.empty else "EMPTY",
+            "count": f"{int(watch_df['symbol'].nunique()) if not watch_df.empty else 0} 只监控标的",
+            "latest": pd.Timestamp(watch_df["trade_date"].max()).strftime("%Y-%m-%d") if not watch_df.empty else "N/A",
+            "detail": "含费城半导体、GICS 板块、港股科技与 VIX/TNX",
+        },
+        {
+            "name": "官方 FRED 宏观经济序列",
+            "status": "OK" if not macro_df.empty else "EMPTY",
+            "count": f"{int(macro_df['series_id'].nunique()) if not macro_df.empty else 0} / {len(cal.fred_series)} 序列",
+            "latest": pd.Timestamp(macro_df["obs_date"].max()).strftime("%Y-%m-%d") if not macro_df.empty else "N/A",
+            "detail": "FOMC 利率、CPI/核心PCE、非农/失业/初请/GDP、10Y-2Y",
+        },
+        {
+            "name": "SEC EDGAR 13F 顶级基金",
+            "status": "OK" if not fund_13f_df.empty else "EMPTY",
+            "count": f"{int(fund_13f_df['fund_id'].nunique()) if not fund_13f_df.empty else 0} / {len(inst_cfg.funds)} 家机构",
+            "latest": pd.Timestamp(fund_13f_df["report_date"].max()).strftime("%Y-%m-%d") if not fund_13f_df.empty else "N/A",
+            "detail": "巴菲特、桥水、ARK、高瓴、李录、泰珀、科图、德鲁肯米勒",
+        },
+        {
+            "name": "热门 ETF 前十大重仓快照",
+            "status": "OK" if not etf_hold_df.empty else "EMPTY",
+            "count": f"{int(etf_hold_df['etf_symbol'].nunique()) if not etf_hold_df.empty else 0} / {len(inst_cfg.etfs)} 只 ETF",
+            "latest": pd.Timestamp(etf_hold_df["snapshot_date"].max()).strftime("%Y-%m-%d") if not etf_hold_df.empty else "N/A",
+            "detail": f"已累积 {int(etf_hold_df['snapshot_date'].nunique()) if not etf_hold_df.empty else 0} 期快照用于变动对比",
+        },
+        {
+            "name": "美/港股重点财报日历",
+            "status": "OK" if not earnings_df.empty else "EMPTY",
+            "count": f"{int(earnings_df['symbol'].nunique()) if not earnings_df.empty else 0} / {len(er_cfg.focus_stocks)} 只龙头",
+            "latest": events_report.as_of_date,
+            "detail": f"21 天内即将发布 {events_report.upcoming_21d_count} 家 · 四大财报季倒计时",
+        },
+    ]
+
     watch_payload = digest.model_dump() if digest is not None else {"rows": [], "alerts": [], "macro": {}}
     client_payload = {
         "base_currency": settings.base_currency,
+        "generated_ts": generated_ts,
+        "latest_bar_date": latest_bar_date,
         "state": state.model_dump(),
         "signals": signal_cards,
         "watch": watch_payload,
@@ -1563,12 +1659,10 @@ def build_dashboard_report(
         "backtest": bt_analytics,
         "correlations": corr_data,
         "conditional": cond_stats,
+        "data_health": data_health,
         "archives": archives,
     }
     payload_json = json.dumps(client_payload, ensure_ascii=False).replace("</", "<\\/")
-
-    generated_ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    latest_bar_date = panel.dates[-1].strftime("%Y-%m-%d")
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
@@ -1589,6 +1683,8 @@ def build_dashboard_report(
       --warn: #d97706;
       --err: #dc2626;
       --soft: #f1f5f9;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+      --nav-bg: rgba(248, 250, 252, 0.88);
     }}
     [data-theme="dark"] {{
       --bg: #0b1120;
@@ -1602,17 +1698,20 @@ def build_dashboard_report(
       --warn: #f59e0b;
       --err: #ef4444;
       --soft: #1e293b;
+      --shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+      --nav-bg: rgba(11, 17, 32, 0.88);
     }}
     * {{ box-sizing: border-box; }}
+    html {{ scroll-behavior: smooth; }}
     body {{
       margin: 0;
       background: var(--bg);
       color: var(--fg);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", sans-serif;
       font-size: 14px;
       line-height: 1.5;
     }}
-    .container {{ max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }}
+    .container {{ max-width: 1320px; margin: 0 auto; padding: 22px 20px 64px; }}
     header {{
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
       gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
@@ -1624,29 +1723,64 @@ def build_dashboard_report(
     }}
     .badge.primary {{ background: var(--primary); color: var(--primary-fg); border-color: transparent; }}
     .badge.ok {{ color: var(--ok); }}
-    h1 {{ margin: 0; font-size: 22px; letter-spacing: -0.01em; }}
-    h2 {{ margin: 0 0 12px; font-size: 15px; }}
+    h1 {{ margin: 0; font-size: 23px; letter-spacing: -0.015em; }}
+    h2 {{ margin: 0 0 12px; font-size: 15px; letter-spacing: -0.005em; }}
     .sub {{ color: var(--muted); font-size: 12.5px; margin-top: 4px; }}
     .btn {{
-      padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border);
       background: var(--card); color: var(--fg); cursor: pointer; font-size: 12.5px;
+      transition: all 0.15s ease;
     }}
-    .btn.active {{ background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }}
-    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 18px; }}
+    .btn:hover {{ border-color: var(--primary); }}
+    .btn.active {{ background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }}
+    .search-input {{
+      padding: 6px 11px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--fg); font-size: 12.5px; min-width: 190px; outline: none;
+    }}
+    .search-input:focus {{ border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15); }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }}
     .card {{
       background: var(--card); border: 1px solid var(--border);
-      border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;
+      border-radius: 12px; padding: 16px 18px; margin-bottom: 16px;
+      box-shadow: var(--shadow); transition: border-color 0.15s ease;
     }}
+    .kpi-card:hover {{ border-color: var(--primary); }}
     .kpi-val {{ font-size: 24px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, monospace; margin: 4px 0; }}
-    .tabs {{ display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 18px; }}
-    .panel {{ display: none; }}
+    .tabs {{
+      position: sticky; top: 0; z-index: 50;
+      display: flex; flex-wrap: wrap; gap: 6px;
+      padding: 10px 0; margin: 0 0 16px;
+      background: var(--nav-bg); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }}
+    .panel {{ display: none; animation: fadeIn 0.18s ease; }}
     .panel.active {{ display: block; }}
-    .table-wrap {{ overflow-x: auto; }}
+    @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(3px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+    .table-wrap {{ overflow-x: auto; max-height: 620px; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
     th, td {{ padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }}
     th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) {{ text-align: left; }}
-    th {{ background: var(--soft); color: var(--muted); font-weight: 600; }}
-    tr.highlight-row td {{ background: rgba(37, 99, 235, 0.06); }}
+    th {{ position: sticky; top: 0; z-index: 2; background: var(--soft); color: var(--muted); font-weight: 600; }}
+    th.sortable {{ cursor: pointer; user-select: none; }}
+    th.sortable:hover {{ color: var(--primary); }}
+    tbody tr:hover td {{ background: rgba(37, 99, 235, 0.045); }}
+    tr.highlight-row td {{ background: rgba(37, 99, 235, 0.08); }}
+    .breadth-bar {{ display: flex; height: 8px; border-radius: 5px; overflow: hidden; background: var(--soft); margin-top: 6px; }}
+    .brief-card {{ cursor: pointer; transition: transform 0.12s ease, border-color 0.15s ease; }}
+    .brief-card:hover {{ transform: translateY(-1px); border-color: var(--primary); }}
+    #back-to-top {{
+      position: fixed; right: 22px; bottom: 22px; z-index: 60;
+      width: 38px; height: 38px; border-radius: 50%;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.14); cursor: pointer; font-size: 16px;
+      display: none; align-items: center; justify-content: center;
+    }}
+    #back-to-top:hover {{ background: var(--primary); color: #fff; border-color: var(--primary); }}
+    @media (max-width: 720px) {{
+      .container {{ padding: 14px 12px 48px; }}
+      .div-bar-row {{ grid-template-columns: 120px 1fr 54px; gap: 6px; }}
+      .search-input {{ min-width: 140px; width: 100%; }}
+    }}
     .mono {{ font-family: ui-monospace, SFMono-Regular, monospace; }}
     .pos {{ color: var(--ok); }}
     .neg {{ color: var(--err); }}
@@ -1707,11 +1841,12 @@ def build_dashboard_report(
       <button class="btn" data-tab="overview">3. 策略回测与净值</button>
       <button class="btn" data-tab="signals">4. 持仓、调仓信号与机构/ETF追踪</button>
       <button class="btn" data-tab="factors">5. 驱动因子与历史胜率</button>
-      <button class="btn" data-tab="archives">6. 历史报告归档</button>
+      <button class="btn" data-tab="archives">6. ⚙️ 系统体检与归档</button>
     </nav>
 
     <!-- Tab 1 (Default Landing): Daily Movers & Recent 1-2Y US/HK Trend -->
     <section id="tab-watch" class="panel active">
+      <div id="daily-briefing" class="kpi-grid"></div>
       <div id="fomc-banner" class="card" style="padding:12px 16px"></div>
       <div class="card">
         <h2>美股 &amp; 港股核心指数近 1–2 年趋势对比（相对 2 年起点累计涨跌幅 %）</h2>
@@ -1732,7 +1867,8 @@ def build_dashboard_report(
       <div class="card">
         <div class="controls">
           <h2 style="margin:0">美股 &amp; 港股每日涨跌幅与趋势监控表</h2>
-          <div style="display:flex; gap:6px; flex-wrap:wrap">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center">
+            <input id="watch-search" class="search-input" type="search" placeholder="🔍 搜索代码 / 名称 / 板块..." />
             <button class="btn active" data-mkt="ALL">全部</button>
             <button class="btn" data-mkt="US">美股 US</button>
             <button class="btn" data-mkt="HK">港股 HK</button>
@@ -1747,7 +1883,12 @@ def build_dashboard_report(
             <thead>
               <tr>
                 <th>Symbol</th><th>名称</th><th>板块</th><th>市场</th><th>最新日期</th><th>收盘价</th>
-                <th>今日涨跌</th><th>5日</th><th>20日</th><th>60日</th><th>52W位置</th><th>趋势</th>
+                <th class="sortable" data-sort="ret_1d">今日涨跌 ⇅</th>
+                <th class="sortable" data-sort="ret_5d">5日 ⇅</th>
+                <th class="sortable" data-sort="ret_20d">20日 ⇅</th>
+                <th class="sortable" data-sort="ret_60d">60日 ⇅</th>
+                <th class="sortable" data-sort="pos_52w">52W位置 ⇅</th>
+                <th>趋势</th>
               </tr>
             </thead>
             <tbody id="watch-tbody" class="mono"></tbody>
@@ -1976,7 +2117,9 @@ def build_dashboard_report(
             <h2 style="margin:0">🏛️ 顶级机构基金 13F 持仓与季度重大变动（SEC EDGAR 官方直连）</h2>
             <div class="sub">覆盖巴菲特、桥水、木头姐 ARK、高瓴 HHLR、李录、大卫·泰珀、科图、德鲁肯米勒 8 大机构 · 自动对比连续两期 13F-HR 标记新建/加仓/减仓/清仓</div>
           </div>
+          <input id="fund-xray-search" class="search-input" type="search" placeholder="🔍 穿透查个股 (如 NVDA / PDD / BABA)..." />
         </div>
+        <div id="fund-xray-result" style="display:none;margin-bottom:14px"></div>
         <div id="consensus-grid" class="alloc-grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-bottom:14px"></div>
         <div style="font-weight:600;font-size:13px;margin-bottom:8px">📋 8 大顶级基金最新 13F 总览（点击任意基金切换下方详细变动表）</div>
         <div class="table-wrap" style="margin-bottom:14px">
@@ -2129,10 +2272,40 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 5: Report Archives -->
+    <!-- Tab 6: System Data Health, Export & Archives -->
     <section id="tab-archives" class="panel">
+      <div class="card" id="data-health-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">⚙️ 6 大数据管道实时健康体检</h2>
+            <div class="sub">自动核验跨市场 ETF、美港监控池、FRED 宏观、SEC 13F、热门 ETF 与财报日历的新鲜度与覆盖率</div>
+          </div>
+          <button id="export-json-btn" class="btn">⬇️ 导出当前页面全量数据 (JSON)</button>
+        </div>
+        <div id="health-cards" class="kpi-grid" style="margin-bottom:0"></div>
+      </div>
+
       <div class="card">
-        <h2>本地历史报告与执行审计归档（`reports/`）</h2>
+        <h2>⌨️ 常用命令行速查（本地 / 自动化同步）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>用途</th><th>命令</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><b>每日一键全量更新</b></td><td class="mono">uv run quant daily --open</td><td>增量同步行情 + FRED + 13F/ETF + 财报并打开网页</td></tr>
+              <tr><td><b>刷新美联储与宏观</b></td><td class="mono">uv run quant macro --sync --dry-run</td><td>拉取 12 项官方 FRED 序列与 FOMC 倒计时</td></tr>
+              <tr><td><b>刷新机构 13F 与 ETF</b></td><td class="mono">uv run quant holdings --sync --dry-run</td><td>拉取 8 大顶级基金 13F 与 10 只热门 ETF 重仓快照</td></tr>
+              <tr><td><b>刷新四大财报季日历</b></td><td class="mono">uv run quant earnings --sync --dry-run</td><td>同步 24 只美/港龙头财报日期、EPS 预期与空窗状态</td></tr>
+              <tr><td><b>离线极速重构页面</b></td><td class="mono">uv run quant dashboard --no-sync --open</td><td>直接使用本地 DuckDB 缓存生成 HTML 仪表盘</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>📁 本地历史报告与执行审计归档（`reports/`）</h2>
+        <div class="sub" style="margin-bottom:10px">本地运行时可直接点开历史回测、验证与执行审计文件；GitHub Pages 在线版仅发布轻量单页门户</div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -2144,17 +2317,37 @@ def build_dashboard_report(
       </div>
     </section>
   </div>
+  <button id="back-to-top" title="返回顶部">↑</button>
 
   <script>
     const DATA = {payload_json};
     const PALETTE = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#0891b2", "#ef4444", "#64748b"];
 
-    // Theme toggle
+    // Theme toggle + Plotly dark/light color sync
     const themeBtn = document.getElementById("theme-btn");
+    function syncPlotlyTheme(t) {{
+      if (typeof Plotly === "undefined") return;
+      const fontColor = t === "dark" ? "#cbd5e1" : "#475569";
+      const gridColor = t === "dark" ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.20)";
+      document.querySelectorAll(".plotly-graph-div").forEach(el => {{
+        try {{
+          Plotly.relayout(el, {{
+            "font.color": fontColor,
+            "xaxis.gridcolor": gridColor,
+            "yaxis.gridcolor": gridColor,
+            "xaxis2.gridcolor": gridColor,
+            "yaxis2.gridcolor": gridColor,
+            "xaxis3.gridcolor": gridColor,
+            "yaxis3.gridcolor": gridColor,
+          }});
+        }} catch (_) {{}}
+      }});
+    }}
     function applyTheme(t) {{
       document.documentElement.setAttribute("data-theme", t);
-      themeBtn.textContent = t === "dark" ? "切换亮色主题" : "切换暗色主题";
+      themeBtn.textContent = t === "dark" ? "☀️ 切换亮色主题" : "🌙 切换暗色主题";
       try {{ localStorage.setItem("quant_mvp_theme", t); }} catch (_) {{}}
+      setTimeout(() => syncPlotlyTheme(t), 40);
     }}
     themeBtn.addEventListener("click", () => {{
       const curr = document.documentElement.getAttribute("data-theme") || "light";
@@ -2165,16 +2358,80 @@ def build_dashboard_report(
       if (saved === "dark" || saved === "light") applyTheme(saved);
     }} catch (_) {{}}
 
-    // Tabs
+    // Sticky Tabs + URL hash persistence
+    function activateTab(tabId, scrollTop = false) {{
+      const btn = document.querySelector(`.tabs .btn[data-tab="${{tabId}}"]`);
+      const panel = document.getElementById("tab-" + tabId);
+      if (!btn || !panel) return;
+      document.querySelectorAll(".tabs .btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      panel.classList.add("active");
+      try {{ history.replaceState(null, "", "#" + tabId); }} catch (_) {{}}
+      window.dispatchEvent(new Event("resize"));
+      if (scrollTop) window.scrollTo({{ top: 0, behavior: "smooth" }});
+    }}
     document.querySelectorAll(".tabs .btn").forEach(btn => {{
-      btn.addEventListener("click", () => {{
-        document.querySelectorAll(".tabs .btn").forEach(b => b.classList.remove("active"));
-        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
-        btn.classList.add("active");
-        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-        window.dispatchEvent(new Event("resize"));
-      }});
+      btn.addEventListener("click", () => activateTab(btn.dataset.tab, false));
     }});
+    const initHash = (location.hash || "").replace("#", "");
+    if (initHash && document.getElementById("tab-" + initHash)) {{
+      activateTab(initHash, false);
+    }}
+
+    // Floating back-to-top button
+    const topBtn = document.getElementById("back-to-top");
+    window.addEventListener("scroll", () => {{
+      if (topBtn) topBtn.style.display = window.scrollY > 360 ? "flex" : "none";
+    }});
+    if (topBtn) topBtn.addEventListener("click", () => window.scrollTo({{ top: 0, behavior: "smooth" }}));
+
+    // Render Executive Daily Briefing Cockpit (Tab 1 top)
+    function renderDailyBriefing() {{
+      const rows = (DATA.watch.rows || []).filter(r => r.category !== "macro");
+      const usR = rows.filter(r => r.market === "US" && r.ret_1d != null);
+      const hkR = rows.filter(r => r.market === "HK" && r.ret_1d != null);
+      const usUp = usR.filter(r => r.ret_1d > 0).length;
+      const hkUp = hkR.filter(r => r.ret_1d > 0).length;
+      const usPct = usR.length ? Math.round((usUp / usR.length) * 100) : 50;
+      const hkPct = hkR.length ? Math.round((hkUp / hkR.length) * 100) : 50;
+
+      const ee = DATA.events_earnings || {{}};
+      const mm = DATA.macro_monitor || {{}};
+      const firstEv = (ee.upcoming_events || [])[0];
+      const sigKeys = Object.keys(DATA.signals || {{}});
+      const prefSig = DATA.signals["trend_risk_parity+macro"] || DATA.signals[sigKeys[0]] || {{}};
+      const activeCond = new Set((DATA.conditional || []).filter(c => c.is_active_now).map(c => c.regime_id));
+      const totalCond = new Set((DATA.conditional || []).map(c => c.regime_id));
+
+      document.getElementById("daily-briefing").innerHTML = `
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="document.getElementById('us-hk-gain-watch').scrollIntoView({{behavior:'smooth'}})">
+          <div class="sub">🌡️ 今日市场涨跌广度（监控池）</div>
+          <div class="mono" style="font-size:15px;font-weight:700;margin:4px 0">
+            美 <span class="pos">${{usUp}}涨</span>/<span class="neg">${{usR.length - usUp}}跌</span> · 港 <span class="pos">${{hkUp}}涨</span>/<span class="neg">${{hkR.length - hkUp}}跌</span>
+          </div>
+          <div class="breadth-bar" title="美股上涨占比 ${{usPct}}%">
+            <div style="width:${{usPct}}%;background:var(--ok)"></div>
+            <div style="width:${{100 - usPct}}%;background:var(--err)"></div>
+          </div>
+          <div class="sub" style="font-size:11.5px">美股上涨占比 ${{usPct}}% · 港股上涨占比 ${{hkPct}}%</div>
+        </div>
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('macro', true)">
+          <div class="sub">⏰ 事件窗口 &amp; 宏观警报</div>
+          <div style="font-size:15px;font-weight:700;margin:4px 0">${{ee.market_window_label || "事件监测中"}}</div>
+          <div class="sub" style="font-size:11.5px">宏观警报 <b>${{(mm.alerts || []).length}}</b> 条 · 下一节点 ${{firstEv ? 'T-' + firstEv.days_until + '天 ' + firstEv.event_date : '—'}} →</div>
+        </div>
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('signals', true)">
+          <div class="sub">🧭 量化建议仓位（含宏观风控）</div>
+          <div class="mono" style="font-size:16px;font-weight:700;margin:4px 0">风险 ${{( (prefSig.gross_risk_weight ?? 0) * 100 ).toFixed(0)}}% · 现金 ${{( (prefSig.cash_weight ?? 0) * 100 ).toFixed(0)}}%</div>
+          <div class="sub" style="font-size:11.5px">指令: 买 ${{prefSig.buy_count ?? 0}} / 卖 ${{prefSig.sell_count ?? 0}} · 宏观系数 ${{(prefSig.macro_scale ?? 1).toFixed(2)}}x →</div>
+        </div>
+        <div class="card brief-card" style="margin:0;padding:12px 14px" onclick="activateTab('factors', true)">
+          <div class="sub">🎯 历史情景胜率雷达</div>
+          <div class="mono" style="font-size:16px;font-weight:700;margin:4px 0">⚡ 正触发 ${{activeCond.size}} / ${{totalCond.size}} 个情景</div>
+          <div class="sub" style="font-size:11.5px">点击查看当前触发情景胜率与盈亏分布 →</div>
+        </div>`;
+    }}
 
     function fmtPct(v, signed = true) {{
       if (v === null || v === undefined || Number.isNaN(v)) return "N/A";
@@ -2241,21 +2498,37 @@ def build_dashboard_report(
 
       let currentMkt = "ALL";
       let currentCat = "ALL";
-      let sortByGain = false;
+      let searchQuery = "";
+      let sortField = null;
+      let sortDesc = true;
       function renderRows() {{
         document.querySelectorAll("[data-mkt]").forEach(b => b.classList.toggle("active", b.dataset.mkt === currentMkt));
         document.querySelectorAll("[data-cat]").forEach(b => b.classList.toggle("active", b.dataset.cat === currentCat));
+        const q = searchQuery.trim().toLowerCase();
         let rows = (DATA.watch.rows || []).filter(r =>
           r.category !== "macro"
           && (currentMkt === "ALL" || r.market === currentMkt)
           && (currentCat === "ALL" || r.category === currentCat)
+          && (!q || (r.symbol || "").toLowerCase().includes(q) || (r.name || "").toLowerCase().includes(q) || (r.sector || "").toLowerCase().includes(q))
         );
-        if (sortByGain) {{
-          rows = [...rows].sort((a, b) => (b.ret_1d ?? -999) - (a.ret_1d ?? -999));
+        if (sortField) {{
+          rows = [...rows].sort((a, b) => {{
+            const av = a[sortField] ?? -999;
+            const bv = b[sortField] ?? -999;
+            return sortDesc ? (bv - av) : (av - bv);
+          }});
         }}
         document.getElementById("watch-tbody").innerHTML = rows.length ? rows.map(r => {{
           const pill = r.trend_state === "BULL" ? "bull" : (r.trend_state === "BEAR" ? "bear" : "neutral");
-          const pos52 = r.pos_52w != null ? Math.round(r.pos_52w * 100) + "%" : "N/A";
+          const p52Num = r.pos_52w != null ? Math.max(0, Math.min(100, Math.round(r.pos_52w * 100))) : null;
+          const pos52Html = p52Num != null
+            ? `<div style="display:flex;align-items:center;gap:6px;justify-content:flex-end">
+                 <div style="width:44px;height:6px;background:rgba(148,163,184,0.24);border-radius:4px;overflow:hidden">
+                   <div style="width:${{p52Num}}%;height:100%;background:${{p52Num >= 75 ? 'var(--ok)' : (p52Num <= 25 ? 'var(--err)' : 'var(--primary)')}}"></div>
+                 </div>
+                 <span>${{p52Num}}%</span>
+               </div>`
+            : "N/A";
           return `<tr>
             <td><b>${{r.symbol}}</b></td>
             <td style="font-family:sans-serif">${{r.name}}</td>
@@ -2267,19 +2540,35 @@ def build_dashboard_report(
             <td>${{fmtPct(r.ret_5d)}}</td>
             <td>${{fmtPct(r.ret_20d)}}</td>
             <td>${{fmtPct(r.ret_60d)}}</td>
-            <td>${{pos52}}</td>
+            <td>${{pos52Html}}</td>
             <td style="text-align:center"><span class="pill ${{pill}}">${{r.trend_state}}</span></td>
           </tr>`;
         }}).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--muted)">暂无符合条件的监控数据</td></tr>`;
       }}
       document.querySelectorAll("[data-mkt]").forEach(b => b.addEventListener("click", () => {{ currentMkt = b.dataset.mkt; renderRows(); }}));
       document.querySelectorAll("[data-cat]").forEach(b => b.addEventListener("click", () => {{ currentCat = b.dataset.cat; renderRows(); }}));
+      const wSearch = document.getElementById("watch-search");
+      if (wSearch) wSearch.addEventListener("input", e => {{ searchQuery = e.target.value; renderRows(); }});
       const sortBtn = document.getElementById("sort-gain-btn");
       sortBtn.addEventListener("click", () => {{
-        sortByGain = !sortByGain;
-        sortBtn.classList.toggle("active", sortByGain);
-        sortBtn.textContent = sortByGain ? "按今日涨幅排序 ✓" : "按今日涨幅排序";
+        if (sortField === "ret_1d" && sortDesc) {{
+          sortField = null;
+        }} else {{
+          sortField = "ret_1d";
+          sortDesc = true;
+        }}
+        sortBtn.classList.toggle("active", sortField === "ret_1d");
+        sortBtn.textContent = sortField === "ret_1d" ? "按今日涨幅排序 ✓" : "按今日涨幅排序";
         renderRows();
+      }});
+      document.querySelectorAll("th.sortable[data-sort]").forEach(th => {{
+        th.addEventListener("click", () => {{
+          const f = th.dataset.sort;
+          if (sortField === f) sortDesc = !sortDesc;
+          else {{ sortField = f; sortDesc = true; }}
+          sortBtn.classList.toggle("active", sortField === "ret_1d" && sortDesc);
+          renderRows();
+        }});
       }});
       renderRows();
     }}
@@ -2471,6 +2760,54 @@ def build_dashboard_report(
         b.addEventListener("click", () => {{ activeFundMode = b.dataset.fmode; renderFundDetail(); }});
       }});
       renderFundDetail();
+
+      // Cross-Fund Stock X-Ray Search across all 8 superinvestor funds
+      const xrayInput = document.getElementById("fund-xray-search");
+      const xrayBox = document.getElementById("fund-xray-result");
+      if (xrayInput && xrayBox) {{
+        xrayInput.addEventListener("input", e => {{
+          const q = e.target.value.trim().toUpperCase();
+          if (!q) {{
+            xrayBox.style.display = "none";
+            xrayBox.innerHTML = "";
+            return;
+          }}
+          const matches = [];
+          funds.forEach(f => {{
+            (f.holdings || []).forEach(h => {{
+              if ((h.ticker || "").toUpperCase().includes(q) || (h.issuer_name || "").toUpperCase().includes(q) || (h.cusip || "").toUpperCase().includes(q)) {{
+                matches.push({{ fund_name: f.fund_name, report_date: f.report_date, ...h }});
+              }}
+            }});
+          }});
+          xrayBox.style.display = "block";
+          if (!matches.length) {{
+            xrayBox.innerHTML = `<div class="alloc-item sub">8 大机构重点持仓/变动记录中暂未搜到「${{q}}」。</div>`;
+            return;
+          }}
+          xrayBox.innerHTML = `
+            <div class="alloc-item">
+              <div style="font-weight:600;margin-bottom:8px">🔎 跨机构个股穿透结果：「${{q}}」（共匹配 ${{matches.length}} 条记录）</div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>机构基金</th><th>动作</th><th>代码</th><th>公司名称</th><th>最新权重</th><th>权重变动</th><th>持股变动</th><th>最新市值 ($M)</th></tr></thead>
+                  <tbody class="mono">
+                    ${{matches.map(m => `<tr>
+                      <td style="font-family:sans-serif"><b>${{m.fund_name}}</b></td>
+                      <td><span class="pill ${{m.action === 'NEW' || m.action === 'ADD' ? 'bull' : (m.action === 'TRIM' || m.action === 'EXIT' ? 'bear' : 'neutral')}}">${{m.action}}</span></td>
+                      <td><b>${{m.ticker || m.cusip}}</b></td>
+                      <td style="font-family:sans-serif">${{m.issuer_name}}</td>
+                      <td>${{(m.curr_weight * 100).toFixed(2)}}%</td>
+                      <td>${{fmtPct(m.delta_weight)}}</td>
+                      <td>${{m.action === 'NEW' ? '<span class="pos">NEW</span>' : (m.share_change_pct != null ? fmtPct(m.share_change_pct) : '—')}}</td>
+                      <td>$${{m.curr_value_m.toLocaleString()}}M</td>
+                    </tr>`).join("")}}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+        }});
+      }}
 
       // Render Popular ETF Holdings & Changes
       const etfs = hm.etfs || [];
@@ -2781,15 +3118,45 @@ def build_dashboard_report(
       drawWinRateStudio();
     }}
 
-    // Render Archives Tab
+    // Render System Data Health, Export & Archives Tab
     function renderArchivesTab() {{
+      const health = DATA.data_health || [];
+      const hWrap = document.getElementById("health-cards");
+      if (hWrap) {{
+        hWrap.innerHTML = health.map(h => `
+          <div class="card" style="margin:0;padding:12px 14px">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span class="sub">${{h.name}}</span>
+              <span class="pill ${{h.status === 'OK' ? 'bull' : 'bear'}}">${{h.status === 'OK' ? '正常' : '待同步'}}</span>
+            </div>
+            <div class="kpi-val" style="font-size:18px">${{h.count}}</div>
+            <div class="sub mono">最新日期: ${{h.latest}}</div>
+            <div class="sub" style="font-size:11.5px">${{h.detail}}</div>
+          </div>`).join("");
+      }}
+
+      const expBtn = document.getElementById("export-json-btn");
+      if (expBtn) {{
+        expBtn.addEventListener("click", () => {{
+          const blob = new Blob([JSON.stringify(DATA, null, 2)], {{ type: "application/json" }});
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `quant_mvp_snapshot_${{DATA.latest_bar_date || "latest"}}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        }});
+      }}
+
       const list = DATA.archives || [];
       document.getElementById("archive-tbody").innerHTML = list.length ? list.map(it => `<tr>
         <td><span class="badge">${{it.type}}</span></td>
         <td class="mono">${{it.name}}</td>
         <td><a href="${{it.href}}" target="_blank">打开文件 →</a></td>
         <td>${{it.secondary_href ? `<a href="${{it.secondary_href}}" target="_blank">summary.md</a>` : "—"}}</td>
-      </tr>`).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--muted)">暂无归档文件</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--muted)">在线版仅展示单页门户；本地运行 uv run quant compare / validate 后此处自动归档</td></tr>`;
     }}
 
     // Render Federal Reserve FOMC, US Macro & Four Earnings Seasons Tab
@@ -3134,6 +3501,7 @@ def build_dashboard_report(
       showStrat(activeStrat);
     }}
 
+    renderDailyBriefing();
     renderWatchTab();
     renderMacroTab();
     renderOverviewTab();
