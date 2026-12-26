@@ -44,18 +44,25 @@ def _compute_factor_correlations(
     store: DuckDBStore,
     bars_df: pd.DataFrame,
     watch_df: pd.DataFrame,
-) -> dict[str, dict[str, Any]]:
-    """Compute 10Y and recent 3Y weekly return correlations for US & HK indices vs macro factors."""
+) -> dict[str, Any]:
+    """Compute full-sample, 3Y, and 1Y weekly return correlations for US & HK indices vs macro factors."""
     targets = ["^GSPC", "^NDX", "^SOX", "^HSI", "3033.HK"]
+    target_labels = {
+        "^GSPC": "标普 500",
+        "^NDX": "纳指 100",
+        "^SOX": "费城半导体",
+        "^HSI": "恒生指数",
+        "3033.HK": "恒生科技",
+    }
     factor_defs = [
-        ("^VIX_diff", "VIX 变动 (^VIX)"),
-        ("HYG_IEF", "信用利差 (HYG/IEF)"),
-        ("510300.SH", "A股联动 (510300.SH)"),
-        ("USDCNY", "人民币汇率 (USDCNY)"),
-        ("DX-Y.NYB", "美元指数 (DXY)"),
-        ("^GSPC", "标普 500 (^GSPC)"),
-        ("^TNX_diff", "10Y 美债变动 (^TNX)"),
-        ("GLD", "黄金 (GLD)"),
+        ("^VIX_diff", "VIX 恐慌变动 (^VIX)", "情绪波动", "VIX 骤升代表短期风险偏好急降，与美股呈最强负相关"),
+        ("HYG_IEF", "信用利差 (HYG/IEF)", "信用风险", "高收益债跑赢国债代表风险偏好回暖，与美股及半导体高度正相关"),
+        ("510300.SH", "A股联动 (510300.SH)", "内地联动", "南向资金与内地基本面映射，是港股与恒生科技最核心正相关因子"),
+        ("USDCNY", "人民币汇率 (USDCNY)", "汇率流动性", "数值上升代表人民币贬值，通常对港股/中概形成直接压制"),
+        ("DX-Y.NYB", "美元指数 (DXY)", "全球美元", "强美元抽离离岸美元流动性，对港股和新兴市场压制明显"),
+        ("^GSPC", "标普 500 (^GSPC)", "全球风险锚", "全球风险资产定价锚，隔夜美股走势深刻影响港股开盘情绪"),
+        ("^TNX_diff", "10Y 美债变动 (^TNX)", "无风险利率", "长端美债利率快速跳升会压制高估值科技股与半导体分母端"),
+        ("GLD", "黄金 (GLD)", "避险/通胀", "兼具避险与抗通胀属性，与股市相关性随实际利率周期切换"),
     ]
 
     series_map: dict[str, pd.Series] = {}
@@ -101,10 +108,12 @@ def _compute_factor_correlations(
     if not avail_targets:
         return {}
 
-    out: dict[str, dict[str, Any]] = {}
-    for label, sub_df in [("all", wk_ret), ("recent_3y", wk_ret.tail(156))]:
+    out: dict[str, Any] = {
+        "target_labels": {t: target_labels.get(t, t) for t in avail_targets},
+    }
+    for label, sub_df in [("all", wk_ret), ("recent_3y", wk_ret.tail(156)), ("recent_1y", wk_ret.tail(52))]:
         rows = []
-        for f_key, f_name in factor_defs:
+        for f_key, f_name, f_cat, f_exp in factor_defs:
             if f_key not in sub_df.columns:
                 continue
             vals = []
@@ -112,59 +121,217 @@ def _compute_factor_correlations(
                 pair = sub_df[[f_key, t]].dropna()
                 c = float(pair.iloc[:, 0].corr(pair.iloc[:, 1])) if len(pair) >= 12 else None
                 vals.append(round(c, 3) if c is not None and np.isfinite(c) else None)
-            rows.append({"factor": f_name, "values": vals})
+            rows.append(
+                {
+                    "key": f_key,
+                    "factor": f_name,
+                    "category": f_cat,
+                    "explain": f_exp,
+                    "values": vals,
+                }
+            )
         out[label] = {"targets": avail_targets, "rows": rows}
+
+    # Detect biggest structural correlation shift between full sample and recent 3Y
+    biggest_shift: dict[str, Any] | None = None
+    all_rows = {r["key"]: r for r in out.get("all", {}).get("rows", [])}
+    r3_rows = {r["key"]: r for r in out.get("recent_3y", {}).get("rows", [])}
+    for k, r_all in all_rows.items():
+        r_3y = r3_rows.get(k)
+        if not r_3y:
+            continue
+        for idx, t in enumerate(avail_targets):
+            if k == t:
+                continue
+            v_all = r_all["values"][idx]
+            v_3y = r_3y["values"][idx]
+            if v_all is None or v_3y is None:
+                continue
+            diff = round(v_3y - v_all, 3)
+            if biggest_shift is None or abs(diff) > abs(biggest_shift["delta"]):
+                biggest_shift = {
+                    "factor": r_all["factor"],
+                    "target": target_labels.get(t, t),
+                    "all_val": v_all,
+                    "recent_3y_val": v_3y,
+                    "delta": diff,
+                }
+    out["biggest_shift"] = biggest_shift
     return out
 
 
 def _compute_conditional_stats(watch_df: pd.DataFrame) -> list[dict[str, Any]]:
-    """Compute historical conditional forward-return distributions for US & HK drawdown regimes."""
+    """Compute historical conditional forward-return & win-rate distributions with live trigger detection."""
     if watch_df.empty:
         return []
     piv = watch_df.pivot_table(index="trade_date", columns="symbol", values="adj_close", aggfunc="last").sort_index().ffill()
     raw = watch_df.pivot_table(index="trade_date", columns="symbol", values="close", aggfunc="last").sort_index().ffill()
 
     stats: list[dict[str, Any]] = []
-    specs: list[tuple[str, str, pd.Series, pd.Series]] = []
+    # (regime_id, symbol, display_name, regime_type, short_tag, rule_text, price_series, condition_series)
+    specs: list[tuple[str, str, str, str, str, str, pd.Series, pd.Series]] = []
+
+    if {"^GSPC", "^VIX"}.issubset(piv.columns):
+        sp = piv["^GSPC"]
+        vix = raw["^VIX"]
+        cond_bull = (sp > sp.rolling(200).mean()) & (vix < 20.0)
+        specs.append(
+            (
+                "sp_bull_calm",
+                "^GSPC",
+                "标普 500 (^GSPC)",
+                "BULL",
+                "顺势温和多头",
+                "收盘 > MA200 且 VIX < 20（趋势健康 + 波动温和）",
+                sp,
+                cond_bull,
+            )
+        )
 
     if {"^GSPC", "^VIX", "HYG", "IEF"}.issubset(piv.columns):
         sp = piv["^GSPC"]
         vix = raw["^VIX"]
         ratio = piv["HYG"] / piv["IEF"]
         cond = (sp < sp.rolling(60).mean()) & (sp < sp.rolling(200).mean()) & (vix >= 20) & (ratio < ratio.rolling(60).mean())
-        specs.append(("标普 500 (^GSPC)", "破 MA60 & MA200 + VIX≥20 + HYG/IEF Risk-Off", sp, cond))
+        specs.append(
+            (
+                "sp_stress_dd",
+                "^GSPC",
+                "标普 500 (^GSPC)",
+                "DRAWDOWN",
+                "恐慌破位回撤",
+                "破 MA60 & MA200 + VIX≥20 + HYG/IEF Risk-Off",
+                sp,
+                cond,
+            )
+        )
+
+    if {"^NDX", "^TNX"}.issubset(piv.columns):
+        ndx = piv["^NDX"]
+        tnx = raw["^TNX"]
+        cond_high_yield = (tnx >= 4.5) & (ndx > ndx.rolling(200).mean())
+        specs.append(
+            (
+                "ndx_high_yield",
+                "^NDX",
+                "纳指 100 (^NDX)",
+                "MACRO",
+                "高美债利率多头",
+                "10Y 美债 ^TNX ≥ 4.5% 且 纳指仍稳守 MA200 上方",
+                ndx,
+                cond_high_yield,
+            )
+        )
 
     if "^NDX" in piv.columns:
         ndx = piv["^NDX"]
         cond = ((ndx / ndx.rolling(252).max() - 1.0) <= -0.12) & (ndx < ndx.rolling(200).mean())
-        specs.append(("纳指 100 (^NDX)", "距 52W 高点回撤 ≥12% 且低于 MA200", ndx, cond))
+        specs.append(
+            (
+                "ndx_deep_dd",
+                "^NDX",
+                "纳指 100 (^NDX)",
+                "DRAWDOWN",
+                "科技深幅回撤",
+                "距 52W 高点回撤 ≥12% 且低于 MA200",
+                ndx,
+                cond,
+            )
+        )
 
     if "^SOX" in piv.columns:
         sox = piv["^SOX"]
-        cond = ((sox / sox.rolling(252).max() - 1.0) <= -0.15) & (sox < sox.rolling(200).mean())
-        specs.append(("费城半导体 (^SOX)", "距 52W 高点回撤 ≥15% 且低于 MA200", sox, cond))
+        cond_mom = (sox > sox.rolling(60).mean()) & (sox > sox.rolling(200).mean()) & (sox.pct_change(20) > 0)
+        specs.append(
+            (
+                "sox_bull_mom",
+                "^SOX",
+                "费城半导体 (^SOX)",
+                "BULL",
+                "半导体主升趋势",
+                "站上 MA60 & MA200 且 20日动量为正",
+                sox,
+                cond_mom,
+            )
+        )
+        cond_dd = ((sox / sox.rolling(252).max() - 1.0) <= -0.15) & (sox < sox.rolling(200).mean())
+        specs.append(
+            (
+                "sox_deep_dd",
+                "^SOX",
+                "费城半导体 (^SOX)",
+                "DRAWDOWN",
+                "芯片周期超卖",
+                "距 52W 高点回撤 ≥15% 且低于 MA200",
+                sox,
+                cond_dd,
+            )
+        )
+
+    if {"^HSI", "DX-Y.NYB"}.issubset(piv.columns):
+        hsi = piv["^HSI"]
+        dxy = raw["DX-Y.NYB"]
+        cond_dxy = dxy >= 105.0
+        specs.append(
+            (
+                "hsi_strong_dxy",
+                "^HSI",
+                "恒生指数 (^HSI)",
+                "MACRO",
+                "强美元压制期",
+                "美元指数 DXY ≥ 105（离岸美元流动性偏紧）",
+                hsi,
+                cond_dxy,
+            )
+        )
 
     if "^HSI" in piv.columns:
         hsi = piv["^HSI"]
         cond = ((hsi / hsi.rolling(252).max() - 1.0) <= -0.18) & (hsi < hsi.rolling(200).mean())
-        specs.append(("恒生指数 (^HSI)", "距 52W 高点回撤 ≥18% 且低于 MA200", hsi, cond))
+        specs.append(
+            (
+                "hsi_deep_dd",
+                "^HSI",
+                "恒生指数 (^HSI)",
+                "DRAWDOWN",
+                "港股深度悲观区",
+                "距 52W 高点回撤 ≥18% 且低于 MA200",
+                hsi,
+                cond,
+            )
+        )
 
-    for name, rule, price_s, cond in specs:
+    for reg_id, sym, name, reg_type, short_tag, rule, price_s, cond in specs:
+        cond_clean = cond.fillna(False)
+        is_active_now = bool(cond_clean.iloc[-1]) if not cond_clean.empty else False
         for horizon in [20, 60, 120]:
             fwd = price_s.shift(-horizon) / price_s - 1.0
-            sub = fwd[cond].dropna()
+            sub = fwd[cond_clean].dropna()
             if len(sub) < 5:
                 continue
+            wins = sub[sub > 0]
+            losses = sub[sub <= 0]
+            avg_win = float(wins.mean()) if not wins.empty else 0.0
+            avg_loss = abs(float(losses.mean())) if not losses.empty else 0.0
+            payoff = round(avg_win / avg_loss, 2) if avg_loss > 1e-6 else None
             stats.append(
                 {
+                    "regime_id": reg_id,
+                    "symbol": sym,
                     "name": name,
+                    "regime_type": reg_type,
+                    "short_tag": short_tag,
                     "rule": rule,
+                    "is_active_now": is_active_now,
                     "horizon": f"+{horizon}日",
+                    "horizon_days": horizon,
                     "samples": int(len(sub)),
                     "win_rate": round(float((sub > 0).mean() * 100.0), 1),
                     "median": round(float(sub.median() * 100.0), 2),
+                    "mean": round(float(sub.mean() * 100.0), 2),
                     "p25": round(float(sub.quantile(0.25) * 100.0), 2),
                     "p75": round(float(sub.quantile(0.75) * 100.0), 2),
+                    "payoff_ratio": payoff,
                 }
             )
     return stats
@@ -564,6 +731,194 @@ def _build_plotly_inflation_labor_html(macro_df: pd.DataFrame) -> str:
     return fig.to_html(full_html=False, include_plotlyjs=False)
 
 
+def _build_plotly_rolling_corr_html(
+    store: DuckDBStore,
+    bars_df: pd.DataFrame,
+    watch_df: pd.DataFrame,
+) -> str:
+    """Build 2-row 52-week rolling correlation chart for US (^NDX) & HK (^HSI) vs core macro drivers."""
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.14,
+        subplot_titles=(
+            "🇺🇸 美股纳指 100 (^NDX) 52 周滚动相关性演变",
+            "🇭🇰 港股恒生指数 (^HSI) 52 周滚动相关性演变",
+        ),
+    )
+
+    series_map: dict[str, pd.Series] = {}
+    for df in [bars_df, watch_df]:
+        if df.empty:
+            continue
+        for sym, grp in df.groupby("symbol"):
+            sym_s = str(sym)
+            s = (
+                grp.sort_values("trade_date")
+                .drop_duplicates("trade_date", keep="last")
+                .set_index("trade_date")["adj_close"]
+                .astype(float)
+            )
+            if sym_s not in series_map or (not s.empty and s.index.max() >= series_map[sym_s].index.max()):
+                series_map[sym_s] = s
+
+    fx_df = store.read_all_fx()
+    if not fx_df.empty:
+        for sym, grp in fx_df.groupby("symbol"):
+            series_map[str(sym)] = (
+                grp.sort_values("trade_date")
+                .drop_duplicates("trade_date", keep="last")
+                .set_index("trade_date")["rate"]
+                .astype(float)
+            )
+
+    if series_map:
+        panel = pd.DataFrame(series_map).sort_index().ffill()
+        if "HYG" in panel.columns and "IEF" in panel.columns:
+            panel["HYG_IEF"] = panel["HYG"] / panel["IEF"]
+        wk = panel.resample("W-FRI").last()
+        wk_ret = wk.pct_change()
+        if "^TNX" in wk.columns:
+            wk_ret["^TNX_diff"] = wk["^TNX"].diff()
+        if "^VIX" in wk.columns:
+            wk_ret["^VIX_diff"] = wk["^VIX"].diff()
+
+        cutoff_4y = wk_ret.index[-1] - pd.DateOffset(years=4) if len(wk_ret) > 0 else None
+
+        if "^NDX" in wk_ret.columns:
+            for col, name, color in [
+                ("HYG_IEF", "NDX vs 信用利差 (HYG/IEF)", "#059669"),
+                ("^VIX_diff", "NDX vs VIX 变动", "#ef4444"),
+                ("^TNX_diff", "NDX vs 10Y美债变动", "#d97706"),
+                ("DX-Y.NYB", "NDX vs 美元指数 (DXY)", "#7c3aed"),
+            ]:
+                if col in wk_ret.columns:
+                    rc = wk_ret["^NDX"].rolling(52, min_periods=26).corr(wk_ret[col]).dropna()
+                    if cutoff_4y is not None:
+                        rc = rc.loc[cutoff_4y:]
+                    if not rc.empty:
+                        fig.add_trace(
+                            go.Scatter(x=rc.index, y=rc.values, name=name, line={"color": color, "width": 2.0}),
+                            row=1,
+                            col=1,
+                        )
+
+        if "^HSI" in wk_ret.columns:
+            for col, name, color in [
+                ("510300.SH", "HSI vs A股沪深300", "#2563eb"),
+                ("^GSPC", "HSI vs 标普500", "#0891b2"),
+                ("DX-Y.NYB", "HSI vs 美元指数 (DXY)", "#9333ea"),
+                ("USDCNY", "HSI vs 人民币汇率 (USDCNY)", "#dc2626"),
+            ]:
+                if col in wk_ret.columns:
+                    rc = wk_ret["^HSI"].rolling(52, min_periods=26).corr(wk_ret[col]).dropna()
+                    if cutoff_4y is not None:
+                        rc = rc.loc[cutoff_4y:]
+                    if not rc.empty:
+                        fig.add_trace(
+                            go.Scatter(x=rc.index, y=rc.values, name=name, line={"color": color, "width": 2.0}),
+                            row=2,
+                            col=1,
+                        )
+
+    fig.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.6)", row=1, col=1)
+    fig.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.6)", row=2, col=1)
+    fig.update_layout(
+        height=490,
+        margin={"l": 52, "r": 20, "t": 40, "b": 78},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.13, "x": 0},
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    fig.update_yaxes(range=[-1.0, 1.0], showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
+def _build_plotly_winrate_chart_html(cond_stats: list[dict[str, Any]]) -> str:
+    """Build side-by-side Plotly comparison of 60-day Win Rate (%) and Median + P25/P75 Return (%)."""
+    sub = [c for c in cond_stats if c.get("horizon_days") == 60]
+    if not sub:
+        sub = cond_stats[:8]
+    fig = make_subplots(
+        rows=1,
+        cols=2,
+        shared_yaxes=True,
+        horizontal_spacing=0.08,
+        subplot_titles=("未来 +60 日历史胜率 (%)", "未来 +60 日中位数收益与 P25–P75 分布 (%)"),
+    )
+    if sub:
+        ordered = sorted(sub, key=lambda x: float(x["win_rate"]))
+        labels = [
+            f"{'⚡ ' if c.get('is_active_now') else ''}{c['name'].split(' ')[0]} · {c['short_tag']}"
+            for c in ordered
+        ]
+        wrs = [float(c["win_rate"]) for c in ordered]
+        wr_colors = [
+            "#059669" if w >= 65.0 else ("#d97706" if w >= 50.0 else "#dc2626")
+            for w in wrs
+        ]
+        meds = [float(c["median"]) for c in ordered]
+        err_plus = [max(0.0, float(c["p75"]) - float(c["median"])) for c in ordered]
+        err_minus = [max(0.0, float(c["median"]) - float(c["p25"])) for c in ordered]
+        med_colors = ["#059669" if m >= 0 else "#dc2626" for m in meds]
+
+        fig.add_trace(
+            go.Bar(
+                y=labels,
+                x=wrs,
+                orientation="h",
+                name="胜率 (%)",
+                marker_color=wr_colors,
+                text=[f"{w:.1f}%" for w in wrs],
+                textposition="outside",
+                showlegend=False,
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                y=labels,
+                x=meds,
+                mode="markers+text",
+                name="中位数 (P25–P75)",
+                marker={"size": 10, "color": med_colors},
+                text=[f"{m:+.1f}%" for m in meds],
+                textposition="top center",
+                error_x={
+                    "type": "data",
+                    "symmetric": False,
+                    "array": err_plus,
+                    "arrayminus": err_minus,
+                    "color": "rgba(100,116,139,0.7)",
+                    "thickness": 2.2,
+                    "width": 5,
+                },
+                showlegend=False,
+            ),
+            row=1,
+            col=2,
+        )
+        fig.add_vline(x=50, line_dash="dash", line_color="rgba(148,163,184,0.7)", row=1, col=1)
+        fig.add_vline(x=0, line_dash="dash", line_color="rgba(148,163,184,0.7)", row=1, col=2)
+
+    fig.update_layout(
+        height=max(320, 44 * len(sub) + 90),
+        margin={"l": 175, "r": 32, "t": 42, "b": 38},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b", "size": 12},
+    )
+    fig.update_xaxes(range=[0, 112], showgrid=True, gridcolor="rgba(148,163,184,0.18)", row=1, col=1)
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)", row=1, col=2)
+    fig.update_yaxes(showgrid=False)
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
 def build_dashboard_report(
     store: DuckDBStore,
     settings: SettingsConfig,
@@ -712,6 +1067,8 @@ def build_dashboard_report(
     trend_plot_html = _build_plotly_recent_trend_html(watch_df)
     rates_vix_plot_html = _build_plotly_rates_dxy_vix_html(watch_df)
     inf_labor_plot_html = _build_plotly_inflation_labor_html(macro_df)
+    rolling_corr_plot_html = _build_plotly_rolling_corr_html(store, bars_df, watch_df)
+    winrate_plot_html = _build_plotly_winrate_chart_html(cond_stats)
     nav_plot_html = _build_plotly_nav_html(results, include_js=False)
     exp_plot_html = _build_plotly_exposure_html(results[0], universe)
 
@@ -869,6 +1226,20 @@ def build_dashboard_report(
     .alloc-item {{ padding: 10px 12px; border-radius: 8px; background: var(--soft); border: 1px solid var(--border); }}
     .alert-list {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }}
     .alert-list li {{ padding: 7px 10px; border-radius: 6px; background: var(--soft); font-size: 12.5px; }}
+    .div-bar-row {{ display: grid; grid-template-columns: 185px 1fr 64px; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }}
+    .div-bar-track {{ position: relative; height: 18px; background: var(--soft); border-radius: 9px; overflow: hidden; }}
+    .div-bar-zero {{ position: absolute; left: 50%; top: 0; bottom: 0; width: 1.5px; background: var(--muted); opacity: 0.55; }}
+    .div-bar-fill {{ position: absolute; top: 2px; bottom: 2px; border-radius: 7px; }}
+    .regime-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 12px; margin-bottom: 14px; }}
+    .regime-card {{ padding: 14px 16px; border-radius: 10px; background: var(--soft); border: 1px solid var(--border); transition: border-color 0.2s; }}
+    .regime-card.active-now {{ border: 2px solid var(--primary); background: rgba(37, 99, 235, 0.06); }}
+    .win-track {{ position: relative; height: 10px; background: rgba(148,163,184,0.22); border-radius: 6px; overflow: hidden; margin: 6px 0 10px; }}
+    .win-fill {{ height: 100%; border-radius: 6px; }}
+    .win-midline {{ position: absolute; left: 50%; top: 0; bottom: 0; width: 1.5px; background: var(--fg); opacity: 0.35; }}
+    .range-track {{ position: relative; height: 18px; background: rgba(148,163,184,0.16); border-radius: 9px; margin: 6px 0 4px; }}
+    .range-zero {{ position: absolute; top: 0; bottom: 0; width: 1.5px; background: var(--muted); opacity: 0.6; }}
+    .range-span {{ position: absolute; top: 5px; height: 8px; border-radius: 4px; background: rgba(37, 99, 235, 0.35); }}
+    .range-dot {{ position: absolute; top: 3px; width: 12px; height: 12px; border-radius: 50%; transform: translateX(-50%); border: 2px solid var(--card); }}
     a {{ color: var(--primary); text-decoration: none; }}
     a:hover {{ text-decoration: underline; }}
     .controls {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }}
@@ -1176,31 +1547,75 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 4: Factors & Conditional Stats -->
+    <!-- Tab 5: Vivid Factors & Historical Win-Rate Studio -->
     <section id="tab-factors" class="panel">
+      <div id="factor-live-verdict" class="kpi-grid"></div>
+
+      <div class="card" id="factor-impact-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🔥 驱动因子影响力双向对比图（绿色同向助推 vs 红色反向压制）</h2>
+            <div class="sub">按相关性强度 |r| 从高到低自动排序，附白话原理解读，快速看懂每个市场当前到底被谁主导</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            <div id="factor-target-btns" style="display:flex; gap:6px; flex-wrap:wrap"></div>
+            <button class="btn active" data-cwin="all">全样本 (2016–2026)</button>
+            <button class="btn" data-cwin="recent_3y">近 3 年</button>
+            <button class="btn" data-cwin="recent_1y">近 1 年</button>
+          </div>
+        </div>
+        <div id="factor-diverging-bars"></div>
+      </div>
+
       <div class="card">
         <div class="controls">
           <div>
-            <h2 style="margin:0">美股 vs 港股周频驱动因子相关性矩阵</h2>
-            <div class="sub">实时从本地 DuckDB 计算周频（W-FRI）收益率相关系数，消除跨时区日频错位</div>
-          </div>
-          <div style="display:flex; gap:6px">
-            <button class="btn active" data-cwin="all">全样本 (2016–2026)</button>
-            <button class="btn" data-cwin="recent_3y">近 3 年</button>
+            <h2 style="margin:0">🌡️ 跨市场驱动因子相关性热力矩阵（周频 W-FRI · 消除时区错位）</h2>
+            <div class="sub">绿色越深 = 强正相关（同涨同跌）｜ 红色越深 = 强负相关（跷跷板反向压制）</div>
           </div>
         </div>
         <div class="table-wrap">
           <table id="corr-table" class="mono"></table>
         </div>
       </div>
+
       <div class="card">
-        <h2>历史相似状态条件收益分布（供情景分析参考，不构成投资建议）</h2>
+        <h2>📈 美股 (^NDX) &amp; 港股 (^HSI) 核心因子 52 周动态滚动相关性（近 4 年演变）</h2>
+        <div class="sub" style="margin-bottom:8px">直观观察宏观主线如何切换（例如美债利率与强美元在不同阶段对股市的压制强弱演变）</div>
+        {rolling_corr_plot_html}
+      </div>
+
+      <div class="card" id="winrate-studio-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🎯 历史情景胜率与盈亏分布卡片墙（实时标出「⚡ 当前正触发」情景）</h2>
+            <div class="sub">覆盖顺势多头、高美债/强美元宏观期、以及深度回撤抄底 8 大情景（仅作量化历史实证参考，不构成投资建议）</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn" data-hor="20">未来 +20日 (约1月)</button>
+            <button class="btn active" data-hor="60">未来 +60日 (约1季)</button>
+            <button class="btn" data-hor="120">未来 +120日 (约半年)</button>
+            <button class="btn active" data-rflt="ALL">全部情景</button>
+            <button class="btn" data-rflt="ACTIVE">⚡ 仅看当前正触发</button>
+            <button class="btn" data-rflt="DRAWDOWN">📉 仅深度回撤</button>
+          </div>
+        </div>
+        <div id="cond-cards" class="regime-grid"></div>
+      </div>
+
+      <div class="card">
+        <h2>📊 8 大历史情景 +60 日胜率 &amp; 收益分布横向对比（中位数 ± P25/P75 区间）</h2>
+        {winrate_plot_html}
+      </div>
+
+      <div class="card">
+        <h2>📋 完整历史条件胜率与分位数明细表</h2>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>指数</th><th>触发条件</th><th>未来窗口</th><th>历史样本天数</th>
-                <th>胜率</th><th>中位数收益</th><th>较差 P25</th><th>较好 P75</th>
+                <th>状态</th><th>指数</th><th>情景与触发条件</th><th>窗口</th><th>样本天数</th>
+                <th>历史胜率</th><th>中位数收益</th><th>较差 P25</th><th>较好 P75</th><th>盈亏比</th>
               </tr>
             </thead>
             <tbody id="cond-tbody" class="mono"></tbody>
@@ -1625,45 +2040,240 @@ def build_dashboard_report(
       renderEtfDetail();
     }}
 
-    // Render Factors & Conditional Stats Tab
+    // Render Vivid Factors & Historical Win-Rate Studio Tab
     function renderFactorsTab() {{
-      function drawCorr(win) {{
-        document.querySelectorAll("[data-cwin]").forEach(b => b.classList.toggle("active", b.dataset.cwin === win));
-        const obj = DATA.correlations[win];
+      const corrAll = DATA.correlations || {{}};
+      const tLabels = corrAll.target_labels || {{}};
+      const allObj = corrAll.all || {{ targets: [], rows: [] }};
+      const availTargets = allObj.targets || [];
+      let activeWin = "all";
+      let activeTarget = availTargets.includes("^NDX") ? "^NDX" : (availTargets[0] || "");
+      let activeHorizon = 60;
+      let activeRegFilter = "ALL";
+
+      // 1. Live Factor & Regime Summary KPI Cards
+      function topDriverFor(sym) {{
+        const obj = corrAll.recent_3y || corrAll.all;
+        if (!obj || !obj.targets) return null;
+        const tIdx = obj.targets.indexOf(sym);
+        if (tIdx < 0) return null;
+        let best = null;
+        (obj.rows || []).forEach(r => {{
+          if (r.key === sym) return;
+          const v = r.values[tIdx];
+          if (v === null || v === undefined) return;
+          if (!best || Math.abs(v) > Math.abs(best.val)) best = {{ factor: r.factor, val: v }};
+        }});
+        return best;
+      }}
+      const usTop = topDriverFor("^NDX") || topDriverFor("^GSPC");
+      const hkTop = topDriverFor("^HSI");
+      const condAll = DATA.conditional || [];
+      const uniqRegimes = [];
+      const seenReg = new Set();
+      condAll.forEach(c => {{
+        if (!seenReg.has(c.regime_id)) {{
+          seenReg.add(c.regime_id);
+          uniqRegimes.push(c);
+        }}
+      }});
+      const activeRegs = uniqRegimes.filter(c => c.is_active_now);
+      const shift = corrAll.biggest_shift;
+
+      const verdictCards = [
+        {{
+          t: "🇺🇸 美股 (纳指) 近3年第一驱动因子",
+          v: usTop ? `${{usTop.factor.split(" ")[0]}} (${{usTop.val >= 0 ? "+" : ""}}${{usTop.val.toFixed(2)}})` : "N/A",
+          s: usTop ? (usTop.val >= 0 ? "强正相关 · 同向助推主力" : "强负相关 · 反向压制主力") : "需同步行情数据"
+        }},
+        {{
+          t: "🇭🇰 港股 (恒指) 近3年第一驱动因子",
+          v: hkTop ? `${{hkTop.factor.split(" ")[0]}} (${{hkTop.val >= 0 ? "+" : ""}}${{hkTop.val.toFixed(2)}})` : "N/A",
+          s: hkTop ? (hkTop.val >= 0 ? "强正相关 · 同步联动主力" : "强负相关 · 压制港股估值") : "需同步行情数据"
+        }},
+        {{
+          t: "⚡ 今日实时触发的历史情景",
+          v: `${{activeRegs.length}} / ${{uniqRegimes.length}} 个情景正触发`,
+          s: activeRegs.length ? activeRegs.map(r => `${{r.symbol}} ${{"·"}} ${{r.short_tag}}`).slice(0, 2).join(" ｜ ") : "当前无特定情景触发"
+        }},
+        {{
+          t: "🔄 近 3 年相关性结构最大变化",
+          v: shift ? `${{shift.factor.split(" ")[0]}} → ${{shift.target}}` : "N/A",
+          s: shift ? `相关系数 ${{shift.all_val >= 0 ? "+" : ""}}${{shift.all_val.toFixed(2)}} → ${{shift.recent_3y_val >= 0 ? "+" : ""}}${{shift.recent_3y_val.toFixed(2)}} (${{shift.delta >= 0 ? "+" : ""}}${{shift.delta.toFixed(2)}})` : "数据积累中"
+        }},
+      ];
+      document.getElementById("factor-live-verdict").innerHTML = verdictCards.map(c =>
+        `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:17px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+      ).join("");
+
+      // 2. Interactive Diverging Impact Bars + Heatmap Matrix
+      const tBtnWrap = document.getElementById("factor-target-btns");
+      tBtnWrap.innerHTML = availTargets.map(t =>
+        `<button class="btn ${{t === activeTarget ? "active" : ""}}" data-ftgt="${{t}}">${{tLabels[t] || t}}</button>`
+      ).join("");
+
+      function drawCorrViews() {{
+        document.querySelectorAll("[data-cwin]").forEach(b => b.classList.toggle("active", b.dataset.cwin === activeWin));
+        document.querySelectorAll("[data-ftgt]").forEach(b => b.classList.toggle("active", b.dataset.ftgt === activeTarget));
+        const obj = corrAll[activeWin];
+        const barsDiv = document.getElementById("factor-diverging-bars");
         const tbl = document.getElementById("corr-table");
-        if (!obj || !obj.rows.length) {{
-          tbl.innerHTML = `<tr><td style="text-align:center;color:var(--muted)">请先运行 uv run quant watch --sync 同步宏观与指数数据。</td></tr>`;
+
+        if (!obj || !obj.rows || !obj.rows.length) {{
+          barsDiv.innerHTML = `<div class="sub">请先运行 uv run quant watch --sync 同步宏观与指数数据。</div>`;
+          tbl.innerHTML = `<tr><td style="text-align:center;color:var(--muted)">暂无数据</td></tr>`;
           return;
         }}
+
+        // Diverging bars for activeTarget sorted by |r|
+        const tIdx = obj.targets.indexOf(activeTarget);
+        const items = obj.rows
+          .filter(r => r.key !== activeTarget && tIdx >= 0 && r.values[tIdx] !== null)
+          .map(r => ({{ ...r, val: r.values[tIdx] }}))
+          .sort((a, b) => Math.abs(b.val) - Math.abs(a.val));
+
+        barsDiv.innerHTML = items.length ? items.map(it => {{
+          const v = it.val;
+          const pct = Math.min(50, Math.abs(v) * 50);
+          const left = v >= 0 ? 50 : (50 - pct);
+          const color = v >= 0 ? "var(--ok)" : "var(--err)";
+          const strength = Math.abs(v) >= 0.6 ? "强驱动" : (Math.abs(v) >= 0.35 ? "中等驱动" : "弱关联");
+          const dirLabel = v >= 0 ? "正相关" : "负相关";
+          return `
+            <div class="div-bar-row">
+              <div>
+                <div style="font-weight:600;font-size:13px">${{it.factor}}</div>
+                <div class="sub" style="font-size:11.5px">${{it.category}} · ${{strength}} (${{dirLabel}})</div>
+              </div>
+              <div>
+                <div class="div-bar-track" title="${{it.explain}}">
+                  <div class="div-bar-zero"></div>
+                  <div class="div-bar-fill" style="left:${{left.toFixed(1)}}%;width:${{pct.toFixed(1)}}%;background:${{color}}"></div>
+                </div>
+                <div class="sub" style="font-size:11.5px;margin-top:3px">${{it.explain}}</div>
+              </div>
+              <div class="mono ${{v >= 0 ? 'pos' : 'neg'}}" style="text-align:right;font-weight:700;font-size:14px">${{v >= 0 ? "+" : ""}}${{v.toFixed(3)}}</div>
+            </div>`;
+        }}).join("") : `<div class="sub">暂无可计算因子</div>`;
+
+        // Heatmap table
         tbl.innerHTML = `
           <thead><tr>
-            <th>驱动因子</th>${{obj.targets.map(t => `<th style="text-align:center">${{t}}</th>`).join("")}}
+            <th>驱动因子</th><th>类别</th>${{obj.targets.map(t => `<th style="text-align:center">${{tLabels[t] || t}}<br><span class="sub mono">${{t}}</span></th>`).join("")}}
           </tr></thead>
           <tbody>
             ${{obj.rows.map(r => `<tr>
-              <td style="font-family:sans-serif">${{r.factor}}</td>
+              <td style="font-family:sans-serif" title="${{r.explain || ''}}"><b>${{r.factor}}</b></td>
+              <td style="font-family:sans-serif;color:var(--muted)">${{r.category || "—"}}</td>
               ${{r.values.map(v => {{
                 if (v === null) return `<td style="text-align:center;color:var(--muted)">N/A</td>`;
-                const bg = v >= 0 ? `rgba(5,150,105,${{Math.min(0.45, Math.abs(v)*0.55).toFixed(2)}})` : `rgba(220,38,38,${{Math.min(0.45, Math.abs(v)*0.55).toFixed(2)}})`;
+                const bg = v >= 0 ? `rgba(5,150,105,${{Math.min(0.48, Math.abs(v)*0.58).toFixed(2)}})` : `rgba(220,38,38,${{Math.min(0.48, Math.abs(v)*0.58).toFixed(2)}})`;
                 return `<td style="text-align:center;font-weight:600;background:${{bg}}">${{v >= 0 ? "+" : ""}}${{v.toFixed(3)}}</td>`;
               }}).join("")}}
             </tr>`).join("")}}
           </tbody>`;
       }}
-      document.querySelectorAll("[data-cwin]").forEach(b => b.addEventListener("click", () => drawCorr(b.dataset.cwin)));
-      drawCorr("all");
+      document.querySelectorAll("[data-cwin]").forEach(b => b.addEventListener("click", () => {{ activeWin = b.dataset.cwin; drawCorrViews(); }}));
+      document.querySelectorAll("[data-ftgt]").forEach(b => b.addEventListener("click", () => {{ activeTarget = b.dataset.ftgt; drawCorrViews(); }}));
+      drawCorrViews();
 
-      const cond = DATA.conditional || [];
-      document.getElementById("cond-tbody").innerHTML = cond.length ? cond.map(c => `<tr>
-        <td style="font-family:sans-serif"><b>${{c.name}}</b></td>
-        <td style="font-family:sans-serif">${{c.rule}}</td>
-        <td style="text-align:center">${{c.horizon}}</td>
-        <td>${{c.samples}}</td>
-        <td><b>${{c.win_rate.toFixed(1)}}%</b></td>
-        <td class="${{c.median >= 0 ? 'pos' : 'neg'}}">${{c.median >= 0 ? '+' : ''}}${{c.median.toFixed(2)}}%</td>
-        <td class="${{c.p25 >= 0 ? 'pos' : 'neg'}}">${{c.p25 >= 0 ? '+' : ''}}${{c.p25.toFixed(2)}}%</td>
-        <td class="${{c.p75 >= 0 ? 'pos' : 'neg'}}">${{c.p75 >= 0 ? '+' : ''}}${{c.p75.toFixed(2)}}%</td>
-      </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无足够历史样本</td></tr>`;
+      // 3. Vivid Win-Rate & Distribution Visual Cards + Detail Table
+      function drawWinRateStudio() {{
+        document.querySelectorAll("[data-hor]").forEach(b => b.classList.toggle("active", Number(b.dataset.hor) === activeHorizon));
+        document.querySelectorAll("[data-rflt]").forEach(b => b.classList.toggle("active", b.dataset.rflt === activeRegFilter));
+
+        let cards = condAll.filter(c => Number(c.horizon_days) === activeHorizon);
+        if (activeRegFilter === "ACTIVE") cards = cards.filter(c => c.is_active_now);
+        else if (activeRegFilter === "DRAWDOWN") cards = cards.filter(c => c.regime_type === "DRAWDOWN");
+        // Show currently active regimes first, then highest win rate
+        cards.sort((a, b) => (b.is_active_now - a.is_active_now) || (b.win_rate - a.win_rate));
+
+        const cardWrap = document.getElementById("cond-cards");
+        if (!cards.length) {{
+          cardWrap.innerHTML = `<div class="sub" style="padding:12px">当前筛选条件下暂无匹配情景（可切换「全部情景」查看全部 8 大历史情景）。</div>`;
+        }} else {{
+          // Shared scale for P25..P75 visual range track (e.g., -25% to +35%)
+          const loBound = -25.0;
+          const hiBound = 35.0;
+          const toPos = x => Math.max(2, Math.min(98, ((x - loBound) / (hiBound - loBound)) * 100));
+          const zeroPos = toPos(0);
+
+          cardWrap.innerHTML = cards.map(c => {{
+            const wrColor = c.win_rate >= 65 ? "var(--ok)" : (c.win_rate >= 50 ? "var(--warn)" : "var(--err)");
+            const medColor = c.median >= 0 ? "var(--ok)" : "var(--err)";
+            const p25Pos = toPos(c.p25);
+            const p75Pos = toPos(c.p75);
+            const medPos = toPos(c.median);
+            const typeBadge = c.regime_type === "BULL"
+              ? '<span class="pill bull">顺势多头</span>'
+              : (c.regime_type === "MACRO" ? '<span class="pill neutral">宏观约束</span>' : '<span class="pill bear">深度回撤</span>');
+            const liveBadge = c.is_active_now
+              ? '<span class="pill" style="background:var(--primary);color:#fff">⚡ 当前正触发</span>'
+              : '<span class="pill neutral">未触发</span>';
+            return `
+              <div class="regime-card ${{c.is_active_now ? 'active-now' : ''}}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
+                  <div><b>${{c.name}}</b> <span class="sub">· ${{c.short_tag}}</span></div>
+                  <div style="display:flex;gap:4px">${{typeBadge}}${{liveBadge}}</div>
+                </div>
+                <div class="sub" style="font-size:12px;margin-bottom:10px">条件：${{c.rule}}</div>
+                <div style="display:flex;justify-content:space-between;align-items:baseline">
+                  <span class="sub">未来 ${{c.horizon}} 历史胜率（样本 ${{c.samples}} 天）</span>
+                  <span class="mono" style="font-size:19px;font-weight:700;color:${{wrColor}}">${{c.win_rate.toFixed(1)}}%</span>
+                </div>
+                <div class="win-track">
+                  <div class="win-fill" style="width:${{Math.min(100, c.win_rate).toFixed(1)}}%;background:${{wrColor}}"></div>
+                  <div class="win-midline" title="50% 基准线"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:8px">
+                  <span>中位数 <b class="mono" style="color:${{medColor}}">${{c.median >= 0 ? "+" : ""}}${{c.median.toFixed(2)}}%</b></span>
+                  <span class="sub">P25 <b class="mono">${{c.p25 >= 0 ? "+" : ""}}${{c.p25.toFixed(1)}}%</b> ～ P75 <b class="mono">${{c.p75 >= 0 ? "+" : ""}}${{c.p75.toFixed(1)}}%</b></span>
+                  <span class="sub">盈亏比 <b class="mono">${{c.payoff_ratio != null ? c.payoff_ratio.toFixed(2) + "x" : "—"}}</b></span>
+                </div>
+                <div class="range-track" title="竖线为 0%，蓝条为 P25–P75 区间，圆点为中位数">
+                  <div class="range-zero" style="left:${{zeroPos.toFixed(1)}}%"></div>
+                  <div class="range-span" style="left:${{p25Pos.toFixed(1)}}%;width:${{Math.max(2, p75Pos - p25Pos).toFixed(1)}}%"></div>
+                  <div class="range-dot" style="left:${{medPos.toFixed(1)}}%;background:${{medColor}}"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted)" class="mono">
+                  <span>-25%</span><span>0%</span><span>+35%</span>
+                </div>
+              </div>`;
+          }}).join("");
+        }}
+
+        // Full details table with inline mini win-rate bars
+        let tblRows = [...condAll];
+        if (activeRegFilter === "ACTIVE") tblRows = tblRows.filter(c => c.is_active_now);
+        else if (activeRegFilter === "DRAWDOWN") tblRows = tblRows.filter(c => c.regime_type === "DRAWDOWN");
+
+        document.getElementById("cond-tbody").innerHTML = tblRows.length ? tblRows.map(c => {{
+          const wrColor = c.win_rate >= 65 ? "var(--ok)" : (c.win_rate >= 50 ? "var(--warn)" : "var(--err)");
+          return `<tr class="${{c.is_active_now ? 'highlight-row' : ''}}">
+            <td style="text-align:center">${{c.is_active_now ? '<span class="pill" style="background:var(--primary);color:#fff">⚡ 触发中</span>' : '<span class="sub">—</span>'}}</td>
+            <td style="font-family:sans-serif"><b>${{c.name}}</b></td>
+            <td style="font-family:sans-serif;text-align:left;white-space:normal;min-width:210px"><b>${{c.short_tag}}</b> · <span class="sub">${{c.rule}}</span></td>
+            <td style="text-align:center">${{c.horizon}}</td>
+            <td>${{c.samples}}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;justify-content:flex-end">
+                <div style="width:52px;height:7px;background:rgba(148,163,184,0.22);border-radius:4px;overflow:hidden">
+                  <div style="width:${{Math.min(100, c.win_rate).toFixed(0)}}%;height:100%;background:${{wrColor}}"></div>
+                </div>
+                <b style="color:${{wrColor}}">${{c.win_rate.toFixed(1)}}%</b>
+              </div>
+            </td>
+            <td class="${{c.median >= 0 ? 'pos' : 'neg'}}"><b>${{c.median >= 0 ? '+' : ''}}${{c.median.toFixed(2)}}%</b></td>
+            <td class="${{c.p25 >= 0 ? 'pos' : 'neg'}}">${{c.p25 >= 0 ? '+' : ''}}${{c.p25.toFixed(2)}}%</td>
+            <td class="${{c.p75 >= 0 ? 'pos' : 'neg'}}">${{c.p75 >= 0 ? '+' : ''}}${{c.p75.toFixed(2)}}%</td>
+            <td>${{c.payoff_ratio != null ? c.payoff_ratio.toFixed(2) + "x" : "—"}}</td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="10" style="text-align:center;color:var(--muted)">暂无足够历史样本</td></tr>`;
+      }}
+
+      document.querySelectorAll("[data-hor]").forEach(b => b.addEventListener("click", () => {{ activeHorizon = Number(b.dataset.hor); drawWinRateStudio(); }}));
+      document.querySelectorAll("[data-rflt]").forEach(b => b.addEventListener("click", () => {{ activeRegFilter = b.dataset.rflt; drawWinRateStudio(); }}));
+      drawWinRateStudio();
     }}
 
     // Render Archives Tab

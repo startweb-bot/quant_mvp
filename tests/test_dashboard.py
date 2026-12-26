@@ -114,6 +114,10 @@ def test_build_dashboard_report_generates_complete_html(
     assert "popular-etf-section" in content
     assert "strategy-matrix-table" in content
     assert "tab-factors" in content
+    assert "factor-live-verdict" in content
+    assert "factor-impact-section" in content
+    assert "winrate-studio-section" in content
+    assert "cond-cards" in content
     assert "tab-archives" in content
     assert "us-hk-gain-watch" in content
     assert "sector-heatmap" in content
