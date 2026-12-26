@@ -32,6 +32,7 @@ from quant_mvp.watch.digest import MarketWatchDigest, build_market_watch_digest
 from quant_mvp.watch.earnings_monitor import build_events_and_earnings_report
 from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
+from quant_mvp.watch.sec_guidance_monitor import build_sec_and_guidance_report
 
 
 def _fmt_pct(v: float | None, signed: bool = False) -> str:
@@ -1393,6 +1394,9 @@ def build_dashboard_report(
     fund_13f_df = store.read_fund_13f()
     etf_hold_df = store.read_etf_holdings()
     earnings_df = store.read_earnings()
+    sec_filings_df = store.read_sec_filings()
+    sec_form4_df = store.read_sec_form4()
+    guidance_df = store.read_guidance()
     macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
     cal = macro_calendar or load_macro_calendar()
     inst_cfg = institutional_cfg or load_institutional()
@@ -1508,6 +1512,12 @@ def build_dashboard_report(
         earnings_df=earnings_df,
         macro_calendar=cal,
         price_df=combined_px,
+    )
+    sec_guidance_report = build_sec_and_guidance_report(
+        earnings_cfg=er_cfg,
+        filings_df=sec_filings_df,
+        form4_df=sec_form4_df,
+        guidance_df=guidance_df,
     )
 
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
@@ -1643,6 +1653,13 @@ def build_dashboard_report(
             "latest": events_report.as_of_date,
             "detail": f"21 天内即将发布 {events_report.upcoming_21d_count} 家 · 四大财报季倒计时",
         },
+        {
+            "name": "SEC 披露 & 业绩指引",
+            "status": "OK" if (not sec_filings_df.empty or not guidance_df.empty) else "EMPTY",
+            "count": f"{len(sec_guidance_report.eight_k_events)} 8-K · {len(sec_guidance_report.form4_trades)} Form4 · {len(sec_guidance_report.guidance_rows)} 指引",
+            "latest": sec_guidance_report.as_of_date,
+            "detail": "10-K/10-Q/8-K 突发事项、Form 4 高管买卖与下季/全年指引",
+        },
     ]
 
     watch_payload = digest.model_dump() if digest is not None else {"rows": [], "alerts": [], "macro": {}}
@@ -1655,6 +1672,7 @@ def build_dashboard_report(
         "watch": watch_payload,
         "macro_monitor": macro_report.model_dump(),
         "events_earnings": events_report.model_dump(),
+        "sec_guidance": sec_guidance_report.model_dump(),
         "holdings_monitor": holdings_report.model_dump(),
         "backtest": bt_analytics,
         "correlations": corr_data,
@@ -1837,7 +1855,7 @@ def build_dashboard_report(
 
     <nav class="tabs">
       <button class="btn active" data-tab="watch">1. 每日涨跌幅与近1-2年趋势</button>
-      <button class="btn" data-tab="macro">2. 🏛️ 美联储、宏观与四大财报季</button>
+      <button class="btn" data-tab="macro">2. 🏛️ 宏观、财报指引与 SEC 披露</button>
       <button class="btn" data-tab="overview">3. 策略回测与净值</button>
       <button class="btn" data-tab="signals">4. 持仓、调仓信号与机构/ETF追踪</button>
       <button class="btn" data-tab="factors">5. 驱动因子与历史胜率</button>
@@ -1950,6 +1968,101 @@ def build_dashboard_report(
             </thead>
             <tbody id="earnings-tbody" class="mono"></tbody>
           </table>
+        </div>
+      </div>
+
+      <div class="card" id="guidance-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">📢 下季度 &amp; 全年业绩指引（Guidance）+ 管理层对需求与毛利率表态</h2>
+            <div class="sub">整合下季 (`0q`) 与全年 (`0y`) 营收/EPS 指引预期、近 30 日机构上/下修动能、最新毛利率，以及 SEC 8-K 业绩公告中管理层对需求与毛利率的原文表态</div>
+          </div>
+          <div id="guidance-filter-btns" style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-gflt="ALL">全部</button>
+            <button class="btn" data-gflt="BEAT_RAISE">🚀 强上修</button>
+            <button class="btn" data-gflt="DOWN">📉 下修承压</button>
+            <button class="btn" data-gflt="QUOTES">📄 含官方公告原文</button>
+            <button class="btn" data-gflt="US">美股 US</button>
+            <button class="btn" data-gflt="HK">港股 HK</button>
+          </div>
+        </div>
+        <div id="guidance-kpis" class="kpi-grid" style="margin-bottom:12px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>代码 / 名称</th><th>指引动能</th><th>下季营收预期 (同比)</th><th>全年营收预期 (同比)</th>
+                <th>30日上修 / 下修</th><th>最新毛利率 / 营业利润率</th><th>管理层对业绩指引、需求与毛利率表态（含 SEC 8-K 原文）</th>
+              </tr>
+            </thead>
+            <tbody id="guidance-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" id="sec-disclosures-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">📜 SEC 官方披露监控中心（8-K 重大突发 · Form 4 高管买卖 · 10-K/10-Q 年季报 · 联动 13F）</h2>
+            <div class="sub">直连美国 SEC EDGAR 官方申报接口：自动分类 8-K 增发/拆股/并购/高管离职，解析 Form 4 高管公开市场增减持，并提供官方原文一键直达</div>
+          </div>
+          <div id="sec-view-btns" style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-sview="8K">🚨 8-K 重大突发</button>
+            <button class="btn" data-sview="FORM4">👤 Form 4 高管买卖</button>
+            <button class="btn" data-sview="PERIODIC">📘 10-K / 10-Q 年季报</button>
+            <button class="btn" id="jump-13f-btn">🏛️ 13F 顶级机构持仓变动 →</button>
+          </div>
+        </div>
+        <div id="sec-kpis" class="kpi-grid" style="margin-bottom:12px"></div>
+        <ul id="sec-alert-list" class="alert-list" style="margin-bottom:14px"></ul>
+
+        <div id="sec-panel-8K">
+          <div class="controls">
+            <div class="sub" style="margin:0">筛选 8-K / 6-K 事项类别：</div>
+            <div id="sec-8k-filters" style="display:flex; gap:6px; flex-wrap:wrap">
+              <button class="btn active" data-kflt="ALL">全部 8-K</button>
+              <button class="btn" data-kflt="HIGH">🔴 仅高优突发 (高管/融资/并购/重组)</button>
+              <button class="btn" data-kflt="2.02">📊 仅业绩指引 (Item 2.02)</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>披露日</th><th>级别</th><th>代码</th><th>公司</th><th>表单 / Item</th><th>事项分类</th><th>内容摘要</th><th>官方原文</th></tr>
+              </thead>
+              <tbody id="sec-8k-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="sec-panel-FORM4" style="display:none">
+          <div class="controls">
+            <div class="sub" style="margin:0">仅统计公开市场真实买卖（已剔除常规股权激励行权噪音）：</div>
+            <div id="sec-f4-filters" style="display:flex; gap:6px; flex-wrap:wrap">
+              <button class="btn active" data-f4flt="ALL">全部买卖</button>
+              <button class="btn" data-f4flt="BUY">🟢 仅高管增持 (P)</button>
+              <button class="btn" data-f4flt="SELL">🔴 仅高管减持 (S)</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>交易日</th><th>方向</th><th>代码</th><th>高管姓名</th><th>职位</th><th>股数</th><th>均价 ($)</th><th>交易额 ($M)</th><th>原文</th></tr>
+              </thead>
+              <tbody id="sec-f4-tbody" class="mono"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="sec-panel-PERIODIC" style="display:none">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>披露日</th><th>报告期</th><th>表单</th><th>代码</th><th>公司</th><th>类型</th><th>SEC 官方年报/季报原文</th></tr>
+              </thead>
+              <tbody id="sec-periodic-tbody" class="mono"></tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -3309,6 +3422,142 @@ def build_dashboard_report(
         b.addEventListener("click", () => {{ erFilter = b.dataset.eflt; renderEarningsTable(); }});
       }});
       renderEarningsTable();
+
+      // Render Guidance + Management Demand & Gross Margin Commentary (Tab 2)
+      const sg = DATA.sec_guidance || {{}};
+      const gRows = sg.guidance_rows || [];
+      const gKpis = [
+        {{ t: "🚀 指引强上修公司数", v: `${{sg.beat_raise_count ?? 0}} 家`, s: "近30日机构上修显著多于下修 (Beat & Raise)" }},
+        {{ t: "📉 指引下修承压公司数", v: `${{sg.cut_count ?? 0}} 家`, s: "近30日机构一致预期下调，需警惕估值回吐" }},
+        {{ t: "📄 含 SEC 8-K 业绩原文", v: `${{gRows.filter(r => r.guidance_excerpt || r.demand_excerpt || r.margin_excerpt).length}} 家`, s: "自动抽取官方业绩发布稿中的指引/需求/毛利率原句" }},
+        {{ t: "💎 监测平均毛利率", v: (() => {{ const gms = gRows.map(r => r.gross_margin).filter(v => v != null); return gms.length ? ((gms.reduce((a,b)=>a+b,0)/gms.length)*100).toFixed(1) + "%" : "N/A"; }})(), s: "美/港股核心龙头最新财报毛利率均值" }},
+      ];
+      document.getElementById("guidance-kpis").innerHTML = gKpis.map(c =>
+        `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:17px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+      ).join("");
+
+      let gFilter = "ALL";
+      function renderGuidanceTable() {{
+        document.querySelectorAll("#guidance-filter-btns .btn").forEach(b => b.classList.toggle("active", b.dataset.gflt === gFilter));
+        let rows = [...gRows];
+        if (gFilter === "BEAT_RAISE") rows = rows.filter(r => r.revision_status === "BEAT_RAISE");
+        else if (gFilter === "DOWN") rows = rows.filter(r => r.revision_status === "DOWN");
+        else if (gFilter === "QUOTES") rows = rows.filter(r => r.guidance_excerpt || r.demand_excerpt || r.margin_excerpt);
+        else if (gFilter === "US") rows = rows.filter(r => r.market === "US");
+        else if (gFilter === "HK") rows = rows.filter(r => r.market === "HK");
+
+        document.getElementById("guidance-tbody").innerHTML = rows.length ? rows.map(r => {{
+          const revCls = r.revision_status === "BEAT_RAISE" || r.revision_status === "UP" ? "bull" : (r.revision_status === "DOWN" ? "bear" : "neutral");
+          const ccyTag = r.currency && r.currency !== "USD" ? ` ${{r.currency}}` : "";
+          const nqRev = r.next_q_rev_est_b != null ? `${{r.next_q_rev_est_b.toFixed(1)}}B${{ccyTag}}` : "—";
+          const fyRev = r.fy_rev_est_b != null ? `${{r.fy_rev_est_b.toFixed(1)}}B${{ccyTag}}` : "—";
+          const gmS = r.gross_margin != null ? `${{(r.gross_margin * 100).toFixed(1)}}%` : "—";
+          const omS = r.operating_margin != null ? `${{(r.operating_margin * 100).toFixed(1)}}%` : "—";
+          const quotes = [];
+          if (r.guidance_excerpt) quotes.push(`<div><b>[指引]</b> ${{r.guidance_excerpt}}</div>`);
+          if (r.demand_excerpt) quotes.push(`<div><b>[需求]</b> ${{r.demand_excerpt}}</div>`);
+          if (r.margin_excerpt) quotes.push(`<div><b>[毛利]</b> ${{r.margin_excerpt}}</div>`);
+          const linkHtml = r.release_url ? ` <a href="${{r.release_url}}" target="_blank" rel="noopener">SEC 8-K 业绩稿 (${{r.release_date}}) →</a>` : "";
+          return `<tr>
+            <td><b class="mono">${{r.symbol}}</b> <span class="sub">${{r.name}}</span></td>
+            <td style="text-align:center"><span class="pill ${{revCls}}">${{r.revision_label}}</span></td>
+            <td class="mono"><b>${{nqRev}}</b> <span class="sub">(${{r.next_q_rev_growth != null ? fmtPct(r.next_q_rev_growth) : "—"}})</span></td>
+            <td class="mono"><b>${{fyRev}}</b> <span class="sub">(${{r.fy_rev_growth != null ? fmtPct(r.fy_rev_growth) : "—"}})</span></td>
+            <td class="mono" style="text-align:center"><span class="pos">${{r.rev_up_30d}}↑</span> / <span class="neg">${{r.rev_down_30d}}↓</span></td>
+            <td class="mono"><b>${{gmS}}</b> <span class="sub">/ ${{omS}}</span></td>
+            <td style="text-align:left;white-space:normal;min-width:300px;font-size:12px">
+              <div style="margin-bottom:3px">${{r.management_summary}}${{linkHtml}}</div>
+              ${{quotes.length ? `<div class="sub" style="font-size:11.5px;line-height:1.45;border-left:2px solid var(--border);padding-left:8px;margin-top:4px">${{quotes.join("")}}</div>` : ""}}
+            </td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无符合条件的业绩指引记录</td></tr>`;
+      }}
+      document.querySelectorAll("#guidance-filter-btns .btn").forEach(b => b.addEventListener("click", () => {{ gFilter = b.dataset.gflt; renderGuidanceTable(); }}));
+      renderGuidanceTable();
+
+      // Render SEC Official Disclosures Hub (8-K / Form 4 / 10-K & 10-Q / 13F Cross-Link)
+      const sKpis = [
+        {{ t: "🚨 8-K 重大突发公告", v: `${{(sg.eight_k_events || []).length}} 条 (高优 ${{sg.high_sev_8k_count ?? 0}})`, s: "自动识别高管离职 5.02、增发 3.02、并购 2.01、重述 4.02" }},
+        {{ t: "🟢 Form 4 高管公开增持 (P)", v: `${{sg.insider_buy_count ?? 0}} 笔 ($${{(sg.insider_buy_usd_m ?? 0).toFixed(2)}}M)`, s: "内部人真金白银公开市场买入（强看多信号）" }},
+        {{ t: "🔴 Form 4 高管公开减持 (S)", v: `${{sg.insider_sell_count ?? 0}} 笔 ($${{(sg.insider_sell_usd_m ?? 0).toFixed(1)}}M)`, s: "近 120 天高管与董事公开市场卖出汇总" }},
+        {{ t: "📘 10-K / 10-Q / 20-F 年季报", v: `${{(sg.periodic_reports || []).length}} 份最新官方原件`, s: "一键直达 SEC EDGAR 官方完整年报与季报" }},
+      ];
+      document.getElementById("sec-kpis").innerHTML = sKpis.map(c =>
+        `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:16.5px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+      ).join("");
+
+      const sAlerts = sg.alerts || [];
+      document.getElementById("sec-alert-list").innerHTML = sAlerts.length
+        ? sAlerts.slice(0, 8).map(a => `<li style="border-left:3px solid ${{a.severity === 'HIGH' ? 'var(--err)' : (a.severity === 'MEDIUM' ? 'var(--warn)' : 'var(--ok)')}}"><b>[${{a.event_type}} · ${{a.date}}]</b> ${{a.message}}${{a.url ? ` <a href="${{a.url}}" target="_blank" rel="noopener">查看原文 →</a>` : ""}}</li>`).join("")
+        : `<li>近期无高危 SEC 披露警报（运行 uv run quant sec --sync 刷新）。</li>`;
+
+      let secView = "8K";
+      let kFilter = "ALL";
+      let f4Filter = "ALL";
+      function renderSecTables() {{
+        document.querySelectorAll("#sec-view-btns .btn[data-sview]").forEach(b => b.classList.toggle("active", b.dataset.sview === secView));
+        ["8K", "FORM4", "PERIODIC"].forEach(v => {{
+          const el = document.getElementById("sec-panel-" + v);
+          if (el) el.style.display = (v === secView) ? "block" : "none";
+        }});
+
+        document.querySelectorAll("#sec-8k-filters .btn").forEach(b => b.classList.toggle("active", b.dataset.kflt === kFilter));
+        let kRows = [...(sg.eight_k_events || [])];
+        if (kFilter === "HIGH") kRows = kRows.filter(r => r.severity === "HIGH" || r.severity === "MEDIUM");
+        else if (kFilter === "2.02") kRows = kRows.filter(r => (r.items || "").includes("2.02"));
+        document.getElementById("sec-8k-tbody").innerHTML = kRows.length ? kRows.map(r => {{
+          const sevCls = r.severity === "HIGH" ? "bear" : (r.severity === "MEDIUM" ? "neutral" : "bull");
+          return `<tr>
+            <td class="mono">${{r.filing_date}}</td>
+            <td style="text-align:center"><span class="pill ${{sevCls}}">${{r.severity}}</span></td>
+            <td class="mono"><b>${{r.symbol}}</b></td>
+            <td>${{r.name}}</td>
+            <td class="mono">${{r.form}} ${{r.items ? '(' + r.items + ')' : ''}}</td>
+            <td><b>${{r.category}}</b></td>
+            <td style="text-align:left;white-space:normal;min-width:220px;font-size:12px">${{r.summary}}</td>
+            <td><a href="${{r.doc_url}}" target="_blank" rel="noopener">SEC 原文 →</a></td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无 8-K 披露记录</td></tr>`;
+
+        document.querySelectorAll("#sec-f4-filters .btn").forEach(b => b.classList.toggle("active", b.dataset.f4flt === f4Filter));
+        let f4Rows = [...(sg.form4_trades || [])];
+        if (f4Filter === "BUY") f4Rows = f4Rows.filter(r => r.action === "BUY");
+        else if (f4Filter === "SELL") f4Rows = f4Rows.filter(r => r.action === "SELL");
+        document.getElementById("sec-f4-tbody").innerHTML = f4Rows.length ? f4Rows.map(r => `<tr>
+          <td>${{r.trade_date}}</td>
+          <td style="text-align:center"><span class="pill ${{r.action === 'BUY' ? 'bull' : 'bear'}}">${{r.action === 'BUY' ? '🟢 增持 P' : '🔴 减持 S'}}</span></td>
+          <td><b>${{r.symbol}}</b></td>
+          <td style="font-family:sans-serif">${{r.insider_name}}</td>
+          <td style="font-family:sans-serif;color:var(--muted)">${{r.insider_title}}</td>
+          <td>${{Math.round(r.shares).toLocaleString()}}</td>
+          <td>$${{r.price.toFixed(2)}}</td>
+          <td class="${{r.action === 'BUY' ? 'pos' : 'neg'}}"><b>$${{r.value_usd_m.toFixed(2)}}M</b></td>
+          <td><a href="${{r.doc_url}}" target="_blank" rel="noopener">XML →</a></td>
+        </tr>`).join("") : `<tr><td colspan="9" style="text-align:center;color:var(--muted)">暂无 Form 4 公开市场交易记录</td></tr>`;
+
+        const pRows = sg.periodic_reports || [];
+        document.getElementById("sec-periodic-tbody").innerHTML = pRows.length ? pRows.map(r => `<tr>
+          <td>${{r.filing_date}}</td>
+          <td>${{r.report_date}}</td>
+          <td style="text-align:center"><span class="pill ${{r.form === '10-K' || r.form === '20-F' ? 'bull' : 'neutral'}}">${{r.form}}</span></td>
+          <td><b>${{r.symbol}}</b></td>
+          <td style="font-family:sans-serif">${{r.name}}</td>
+          <td style="font-family:sans-serif">${{r.category}}</td>
+          <td><a href="${{r.doc_url}}" target="_blank" rel="noopener">打开官方 ${{r.form}} 原文 →</a></td>
+        </tr>`).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无年季报记录</td></tr>`;
+      }}
+      document.querySelectorAll("#sec-view-btns .btn[data-sview]").forEach(b => b.addEventListener("click", () => {{ secView = b.dataset.sview; renderSecTables(); }}));
+      document.querySelectorAll("#sec-8k-filters .btn").forEach(b => b.addEventListener("click", () => {{ kFilter = b.dataset.kflt; renderSecTables(); }}));
+      document.querySelectorAll("#sec-f4-filters .btn").forEach(b => b.addEventListener("click", () => {{ f4Filter = b.dataset.f4flt; renderSecTables(); }}));
+      const jump13fBtn = document.getElementById("jump-13f-btn");
+      if (jump13fBtn) jump13fBtn.addEventListener("click", () => {{
+        activateTab("signals", false);
+        setTimeout(() => {{
+          const el = document.getElementById("inst-13f-section");
+          if (el) el.scrollIntoView({{ behavior: "smooth" }});
+        }}, 60);
+      }});
+      renderSecTables();
 
       const cards = [
         {{

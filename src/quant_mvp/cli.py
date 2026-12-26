@@ -30,6 +30,7 @@ from quant_mvp.data.store import (
     sync_earnings_calendar,
     sync_institutional_holdings,
     sync_macro_series,
+    sync_sec_disclosures_and_guidance,
     sync_universe,
     sync_watchlist,
 )
@@ -44,6 +45,7 @@ from quant_mvp.watch.digest import build_market_watch_digest
 from quant_mvp.watch.earnings_monitor import build_events_and_earnings_report
 from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
+from quant_mvp.watch.sec_guidance_monitor import build_sec_and_guidance_report
 
 app = typer.Typer(
     name="quant",
@@ -183,7 +185,7 @@ def _run_incremental_sync(
     end_dt: date,
     markets_filter: set[str] | None = None,
     full: bool = False,
-) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
     providers = build_default_providers()
     u_res = sync_universe(
         store=store,
@@ -207,16 +209,62 @@ def _run_incremental_sync(
         macro_calendar=load_macro_calendar(),
         start_date=start_dt,
     )
+    inst_cfg = load_institutional()
     h_res = sync_institutional_holdings(
         store=store,
-        inst_cfg=load_institutional(),
+        inst_cfg=inst_cfg,
         num_quarters=2,
     )
+    er_cfg = load_earnings_calendar()
     e_res = sync_earnings_calendar(
         store=store,
-        earnings_cfg=load_earnings_calendar(),
+        earnings_cfg=er_cfg,
     )
-    return u_res, w_res, m_res, h_res, e_res
+    s_res = sync_sec_disclosures_and_guidance(
+        store=store,
+        earnings_cfg=er_cfg,
+        sec_user_agent=inst_cfg.sec_user_agent,
+    )
+    return u_res, w_res, m_res, h_res, e_res, s_res
+
+
+@app.command()
+def sec(
+    sync_data: bool = typer.Option(False, "--sync", help="Fetch latest SEC 10-K/10-Q/8-K/Form 4 filings and forward guidance."),
+    notify: bool = typer.Option(False, help="Push SEC disclosures & guidance report to webhooks/SMTP."),
+    dry_run: bool = typer.Option(True, help="Preview digest without calling external webhooks."),
+) -> None:
+    """Monitor SEC EDGAR 10-K/10-Q/8-K/Form 4 disclosures and forward Guidance / Demand / Gross Margin."""
+    er_cfg = load_earnings_calendar()
+    inst_cfg = load_institutional()
+    store = DuckDBStore()
+
+    if sync_data:
+        console.print("[bold blue]Syncing SEC EDGAR filings (10-K/10-Q/8-K/Form 4) & forward guidance...[/bold blue]")
+        s_res = sync_sec_disclosures_and_guidance(
+            store=store,
+            earnings_cfg=er_cfg,
+            sec_user_agent=inst_cfg.sec_user_agent,
+        )
+        ok_n = sum(1 for v in s_res.values() if not v.startswith("ERROR"))
+        console.print(f"[green]SEC & Guidance synced: {ok_n}/{len(s_res)} succeeded.[/green]")
+        for sym, status in s_res.items():
+            color = "red" if status.startswith("ERROR") else "dim"
+            console.print(f"  [{color}]{sym}: {status}[/{color}]")
+
+    report = build_sec_and_guidance_report(
+        earnings_cfg=er_cfg,
+        filings_df=store.read_sec_filings(),
+        form4_df=store.read_sec_form4(),
+        guidance_df=store.read_guidance(),
+    )
+    console.print(Markdown(report.markdown_summary))
+    if notify:
+        res = dispatch_markdown(title="Quant MVP SEC 官方披露与业绩指引", markdown_body=report.markdown_summary, dry_run=False)
+        console.print(f"\n[bold]SEC Notification Dispatch:[/bold] {res}")
+    elif dry_run:
+        res = dispatch_markdown(title="Quant MVP SEC 官方披露与业绩指引", markdown_body=report.markdown_summary, dry_run=True)
+        console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
 
 
 @app.command()
@@ -376,7 +424,7 @@ def daily(
     markets_filter = {"US"} if session_low == "us" else ({"HK"} if session_low == "hk" else None)
 
     console.print(f"[bold blue]Running daily update ({start_dt} → {end_dt}, session={session_low})...[/bold blue]")
-    u_res, w_res, m_res, h_res, e_res = _run_incremental_sync(
+    u_res, w_res, m_res, h_res, e_res, s_res = _run_incremental_sync(
         store=store,
         universe=universe,
         watchlist=watchlist,
@@ -389,9 +437,10 @@ def daily(
     m_ok = sum(1 for v in m_res.values() if not v.startswith("ERROR"))
     h_ok = sum(1 for v in h_res.values() if not v.startswith("ERROR"))
     e_ok = sum(1 for v in e_res.values() if not v.startswith("ERROR"))
+    s_ok = sum(1 for v in s_res.values() if not v.startswith("ERROR"))
     console.print(
         f"[green]Synced universe: {u_ok}/{len(u_res)} | watchlist: {w_ok}/{len(w_res)} | "
-        f"FRED macro: {m_ok}/{len(m_res)} | 13F & ETFs: {h_ok}/{len(h_res)} | Earnings: {e_ok}/{len(e_res)}[/green]"
+        f"FRED: {m_ok}/{len(m_res)} | 13F/ETF: {h_ok}/{len(h_res)} | Earnings: {e_ok}/{len(e_res)} | SEC/Guidance: {s_ok}/{len(s_res)}[/green]"
     )
 
     watch_df = store.read_watchlist_bars()
@@ -448,7 +497,7 @@ def dashboard(
         sync_end = end_dt or datetime.now(UTC).date()
         console.print(f"[bold blue]Incrementally syncing latest market & watchlist data (→ {sync_end})...[/bold blue]")
         try:
-            u_res, w_res, m_res, h_res, e_res = _run_incremental_sync(
+            u_res, w_res, m_res, h_res, e_res, s_res = _run_incremental_sync(
                 store=store,
                 universe=universe,
                 watchlist=watchlist,
@@ -460,9 +509,10 @@ def dashboard(
             m_ok = sum(1 for v in m_res.values() if not v.startswith("ERROR"))
             h_ok = sum(1 for v in h_res.values() if not v.startswith("ERROR"))
             e_ok = sum(1 for v in e_res.values() if not v.startswith("ERROR"))
+            s_ok = sum(1 for v in s_res.values() if not v.startswith("ERROR"))
             console.print(
                 f"[green]Sync done: universe {u_ok}/{len(u_res)}, watchlist {w_ok}/{len(w_res)}, "
-                f"FRED {m_ok}/{len(m_res)}, 13F/ETF {h_ok}/{len(h_res)}, Earnings {e_ok}/{len(e_res)}[/green]"
+                f"FRED {m_ok}/{len(m_res)}, 13F/ETF {h_ok}/{len(h_res)}, Earnings {e_ok}/{len(e_res)}, SEC/Guidance {s_ok}/{len(s_res)}[/green]"
             )
         except Exception as exc:  # noqa: BLE001
             console.print(f"[yellow]Incremental sync skipped ({exc}); building dashboard from cached DuckDB data.[/yellow]")

@@ -34,6 +34,7 @@ focus_stocks:
     market: "US"
     sector: "金融"
     priority: 1
+    cik: "0000019617"
 
   - symbol: "TSM"
     provider_symbol: "TSM"
@@ -41,6 +42,7 @@ focus_stocks:
     market: "US"
     sector: "半导体"
     priority: 1
+    cik: "0001046179"
 
   - symbol: "NVDA"
     provider_symbol: "NVDA"
@@ -48,6 +50,7 @@ focus_stocks:
     market: "US"
     sector: "半导体"
     priority: 1
+    cik: "0001045810"
 
   - symbol: "AAPL"
     provider_symbol: "AAPL"
@@ -55,6 +58,7 @@ focus_stocks:
     market: "US"
     sector: "科技"
     priority: 1
+    cik: "0000320193"
 
   - symbol: "MSFT"
     provider_symbol: "MSFT"
@@ -62,6 +66,7 @@ focus_stocks:
     market: "US"
     sector: "科技"
     priority: 1
+    cik: "0000789019"
 
   - symbol: "AMZN"
     provider_symbol: "AMZN"
@@ -69,6 +74,7 @@ focus_stocks:
     market: "US"
     sector: "可选消费"
     priority: 1
+    cik: "0001018724"
 
   - symbol: "GOOGL"
     provider_symbol: "GOOGL"
@@ -76,6 +82,7 @@ focus_stocks:
     market: "US"
     sector: "通信服务"
     priority: 1
+    cik: "0001652044"
 
   - symbol: "META"
     provider_symbol: "META"
@@ -83,6 +90,7 @@ focus_stocks:
     market: "US"
     sector: "通信服务"
     priority: 1
+    cik: "0001326801"
 
   - symbol: "TSLA"
     provider_symbol: "TSLA"
@@ -90,6 +98,7 @@ focus_stocks:
     market: "US"
     sector: "可选消费"
     priority: 1
+    cik: "0001318605"
 
   - symbol: "AVGO"
     provider_symbol: "AVGO"
@@ -97,6 +106,7 @@ focus_stocks:
     market: "US"
     sector: "半导体"
     priority: 2
+    cik: "0001730168"
 
   - symbol: "AMD"
     provider_symbol: "AMD"
@@ -104,6 +114,7 @@ focus_stocks:
     market: "US"
     sector: "半导体"
     priority: 2
+    cik: "0000002488"
 
   - symbol: "ASML"
     provider_symbol: "ASML"
@@ -111,6 +122,7 @@ focus_stocks:
     market: "US"
     sector: "半导体"
     priority: 2
+    cik: "0000937966"
 
   - symbol: "MU"
     provider_symbol: "MU"
@@ -118,6 +130,7 @@ focus_stocks:
     market: "US"
     sector: "半导体"
     priority: 2
+    cik: "0000723125"
 
   - symbol: "NFLX"
     provider_symbol: "NFLX"
@@ -125,6 +138,7 @@ focus_stocks:
     market: "US"
     sector: "通信服务"
     priority: 2
+    cik: "0001065280"
 
   - symbol: "ORCL"
     provider_symbol: "ORCL"
@@ -132,6 +146,7 @@ focus_stocks:
     market: "US"
     sector: "科技"
     priority: 2
+    cik: "0001341439"
 
   - symbol: "PLTR"
     provider_symbol: "PLTR"
@@ -139,6 +154,7 @@ focus_stocks:
     market: "US"
     sector: "AI 软件"
     priority: 2
+    cik: "0001321655"
 
   # HK & China ADR Core Leaders
   - symbol: "0700.HK"
@@ -161,6 +177,7 @@ focus_stocks:
     market: "US"
     sector: "中概互联"
     priority: 1
+    cik: "0001737806"
 
   - symbol: "3690.HK"
     provider_symbol: "3690.HK"

@@ -162,6 +162,7 @@ class EarningsStockConfig(BaseModel):
     market: Literal["US", "HK", "CN"] = "US"
     sector: str = ""
     priority: int = 1
+    cik: str = ""
 
 
 class EarningsCalendarConfig(BaseModel):

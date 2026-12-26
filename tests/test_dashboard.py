@@ -115,6 +115,8 @@ def test_build_dashboard_report_generates_complete_html(
     assert "events-countdown-section" in content
     assert "earnings-seasons-section" in content
     assert "earnings-calendar-section" in content
+    assert "guidance-section" in content
+    assert "sec-disclosures-section" in content
     assert "tab-signals" in content
     assert "inst-13f-section" in content
     assert "popular-etf-section" in content

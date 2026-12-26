@@ -35,6 +35,9 @@ uv run quant holdings --sync --dry-run
 # 6d. Sync & view Four Earnings Seasons, priority US/HK stock earnings countdowns, and FOMC blackout/gap windows
 uv run quant earnings --sync --dry-run
 
+# 6e. Sync & view SEC EDGAR 10-K/10-Q/8-K/Form 4 disclosures and forward Guidance / Demand / Gross Margin
+uv run quant sec --sync --dry-run
+
 # 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
 uv run quant compare --start 2016-01-01 --macro
 

@@ -27,6 +27,13 @@ from quant_mvp.data.providers.etf_holdings_provider import (
 )
 from quant_mvp.data.providers.fred_provider import MACRO_COLUMNS, FredMacroProvider
 from quant_mvp.data.providers.sec_13f_provider import FUND_13F_COLUMNS, Sec13FProvider
+from quant_mvp.data.providers.sec_disclosures_provider import (
+    GUIDANCE_COLUMNS,
+    SEC_FILINGS_COLUMNS,
+    SEC_FORM4_COLUMNS,
+    EarningsGuidanceProvider,
+    SecDisclosuresProvider,
+)
 
 
 def _safe_filename(symbol: str) -> str:
@@ -45,6 +52,9 @@ class DuckDBStore:
         self.fund_13f_dir = self.data_dir / "parquet" / "fund_13f"
         self.etf_holdings_dir = self.data_dir / "parquet" / "etf_holdings"
         self.earnings_dir = self.data_dir / "parquet" / "earnings"
+        self.sec_filings_dir = self.data_dir / "parquet" / "sec_filings"
+        self.sec_form4_dir = self.data_dir / "parquet" / "sec_form4"
+        self.guidance_dir = self.data_dir / "parquet" / "guidance"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
@@ -53,6 +63,9 @@ class DuckDBStore:
         self.fund_13f_dir.mkdir(parents=True, exist_ok=True)
         self.etf_holdings_dir.mkdir(parents=True, exist_ok=True)
         self.earnings_dir.mkdir(parents=True, exist_ok=True)
+        self.sec_filings_dir.mkdir(parents=True, exist_ok=True)
+        self.sec_form4_dir.mkdir(parents=True, exist_ok=True)
+        self.guidance_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -73,6 +86,156 @@ class DuckDBStore:
 
     def earnings_path(self, symbol: str) -> Path:
         return self.earnings_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def sec_filings_path(self, symbol: str) -> Path:
+        return self.sec_filings_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def sec_form4_path(self, symbol: str) -> Path:
+        return self.sec_form4_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def guidance_path(self, symbol: str) -> Path:
+        return self.guidance_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def upsert_sec_filings(self, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.sec_filings_path(symbol)
+        incoming = df[SEC_FILINGS_COLUMNS].copy()
+        incoming["filing_date"] = pd.to_datetime(incoming["filing_date"])
+        incoming["report_date"] = pd.to_datetime(incoming["report_date"])
+        incoming["updated_at"] = pd.to_datetime(incoming["updated_at"], utc=True)
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["filing_date"] = pd.to_datetime(existing["filing_date"])
+            existing["report_date"] = pd.to_datetime(existing["report_date"])
+            existing["updated_at"] = pd.to_datetime(existing["updated_at"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+        merged = (
+            merged.sort_values(["filing_date", "updated_at"])
+            .drop_duplicates(subset=["symbol", "accession", "form"], keep="last")
+            .sort_values("filing_date", ascending=False)
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_sec_filings(self, symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.sec_filings_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=SEC_FILINGS_COLUMNS)
+        glob_s = str(self.sec_filings_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{glob_s}'){where_sql} ORDER BY filing_date DESC, symbol"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["filing_date"] = pd.to_datetime(df["filing_date"])
+            df["report_date"] = pd.to_datetime(df["report_date"])
+            df["updated_at"] = pd.to_datetime(df["updated_at"], utc=True)
+        return df
+
+    def upsert_sec_form4(self, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.sec_form4_path(symbol)
+        incoming = df[SEC_FORM4_COLUMNS].copy()
+        incoming["filing_date"] = pd.to_datetime(incoming["filing_date"])
+        incoming["trade_date"] = pd.to_datetime(incoming["trade_date"])
+        incoming["updated_at"] = pd.to_datetime(incoming["updated_at"], utc=True)
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["filing_date"] = pd.to_datetime(existing["filing_date"])
+            existing["trade_date"] = pd.to_datetime(existing["trade_date"])
+            existing["updated_at"] = pd.to_datetime(existing["updated_at"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+        merged = (
+            merged.sort_values(["trade_date", "updated_at"])
+            .drop_duplicates(subset=["symbol", "accession", "trade_date", "tx_code"], keep="last")
+            .sort_values("trade_date", ascending=False)
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_sec_form4(self, symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.sec_form4_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=SEC_FORM4_COLUMNS)
+        glob_s = str(self.sec_form4_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{glob_s}'){where_sql} ORDER BY trade_date DESC, value_usd DESC"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["filing_date"] = pd.to_datetime(df["filing_date"])
+            df["trade_date"] = pd.to_datetime(df["trade_date"])
+            df["updated_at"] = pd.to_datetime(df["updated_at"], utc=True)
+        return df
+
+    def upsert_guidance(self, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.guidance_path(symbol)
+        incoming = df[GUIDANCE_COLUMNS].copy()
+        incoming["as_of_date"] = pd.to_datetime(incoming["as_of_date"])
+        incoming["updated_at"] = pd.to_datetime(incoming["updated_at"], utc=True)
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["as_of_date"] = pd.to_datetime(existing["as_of_date"])
+            existing["updated_at"] = pd.to_datetime(existing["updated_at"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+        merged = (
+            merged.sort_values(["as_of_date", "updated_at"])
+            .drop_duplicates(subset=["symbol", "as_of_date"], keep="last")
+            .sort_values("as_of_date", ascending=False)
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_guidance(self, symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.guidance_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=GUIDANCE_COLUMNS)
+        glob_s = str(self.guidance_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{glob_s}'){where_sql} ORDER BY as_of_date DESC, symbol"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["as_of_date"] = pd.to_datetime(df["as_of_date"])
+            df["updated_at"] = pd.to_datetime(df["updated_at"], utc=True)
+        return df
 
     def upsert_earnings(self, symbol: str, df: pd.DataFrame) -> int:
         if df.empty:
@@ -419,6 +582,9 @@ class DuckDBStore:
         fund_13f_files = list(self.fund_13f_dir.glob("*.parquet"))
         etf_hold_files = list(self.etf_holdings_dir.glob("*.parquet"))
         earnings_files = list(self.earnings_dir.glob("*.parquet"))
+        sec_fil_files = list(self.sec_filings_dir.glob("*.parquet"))
+        sec_f4_files = list(self.sec_form4_dir.glob("*.parquet"))
+        guid_files = list(self.guidance_dir.glob("*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -454,6 +620,21 @@ class DuckDBStore:
                 er_glob = str(self.earnings_dir / "*.parquet").replace("'", "''")
                 conn.execute(
                     f"CREATE OR REPLACE VIEW v_earnings AS SELECT * FROM read_parquet('{er_glob}')"
+                )
+            if sec_fil_files:
+                sf_glob = str(self.sec_filings_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_sec_filings AS SELECT * FROM read_parquet('{sf_glob}')"
+                )
+            if sec_f4_files:
+                f4_glob = str(self.sec_form4_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_sec_form4 AS SELECT * FROM read_parquet('{f4_glob}')"
+                )
+            if guid_files:
+                g_glob = str(self.guidance_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_guidance AS SELECT * FROM read_parquet('{g_glob}')"
                 )
 
     def read_all_bars(
@@ -810,6 +991,48 @@ def sync_earnings_calendar(
             results[stock.symbol] = f"ok ({len(df)} dates, {total} total)"
         except Exception as exc:  # noqa: BLE001
             results[stock.symbol] = f"ERROR: {exc}"
+    store.refresh_views()
+    return results
+
+
+def sync_sec_disclosures_and_guidance(
+    store: DuckDBStore,
+    earnings_cfg: EarningsCalendarConfig,
+    sec_user_agent: str = "QuantMVP/1.0 (quant-research@example.com)",
+    sec_provider: SecDisclosuresProvider | None = None,
+    guidance_provider: EarningsGuidanceProvider | None = None,
+) -> dict[str, str]:
+    """Sync SEC 10-K/10-Q/8-K/Form 4 filings and forward guidance + gross margin for focus stocks."""
+    sec_prov = sec_provider or SecDisclosuresProvider(user_agent=sec_user_agent)
+    guid_prov = guidance_provider or EarningsGuidanceProvider()
+    results: dict[str, str] = {}
+
+    for stock in earnings_cfg.focus_stocks:
+        rel_info: dict[str, str] = {}
+        sec_msg = ""
+        if stock.cik:
+            try:
+                f_df, f4_df, rel_info = sec_prov.fetch_company_disclosures(
+                    symbol=stock.symbol,
+                    cik=stock.cik,
+                )
+                n_fil = store.upsert_sec_filings(stock.symbol, f_df)
+                n_f4 = store.upsert_sec_form4(stock.symbol, f4_df)
+                sec_msg = f"SEC({len(f_df)} fil/{n_fil}, {len(f4_df)} f4/{n_f4})"
+            except Exception as exc:  # noqa: BLE001
+                sec_msg = f"SEC_ERR({exc})"
+
+        try:
+            g_df = guid_prov.fetch_guidance(
+                symbol=stock.symbol,
+                provider_symbol=stock.provider_symbol,
+                release_info=rel_info,
+            )
+            store.upsert_guidance(stock.symbol, g_df)
+            results[stock.symbol] = f"ok {sec_msg} + Guidance".strip()
+        except Exception as exc:  # noqa: BLE001
+            results[stock.symbol] = f"ERROR: {sec_msg} | Guidance({exc})"
+
     store.refresh_views()
     return results
 
