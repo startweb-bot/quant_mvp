@@ -103,6 +103,12 @@ def test_build_dashboard_report_generates_complete_html(
     assert "Quant MVP" in content
     assert "trend_risk_parity" in content
     assert "tab-overview" in content
+    assert "bt-health-section" in content
+    assert "bt-frontier-section" in content
+    assert "bt-calendar-section" in content
+    assert "bt-attribution-section" in content
+    assert "bt-drawdown-section" in content
+    assert "bt-trades-section" in content
     assert "tab-watch" in content
     assert "tab-macro" in content
     assert "fomc-banner" in content

@@ -919,6 +919,399 @@ def _build_plotly_winrate_chart_html(cond_stats: list[dict[str, Any]]) -> str:
     return fig.to_html(full_html=False, include_plotlyjs=False)
 
 
+def _extract_top_drawdowns(
+    nav: pd.Series,
+    bench_nav: pd.Series | None = None,
+    top_n: int = 5,
+) -> list[dict[str, Any]]:
+    """Extract the worst distinct peak-to-trough-to-recovery drawdown episodes."""
+    if len(nav) < 5:
+        return []
+    dd = nav / nav.cummax() - 1.0
+    episodes: list[dict[str, Any]] = []
+    in_dd = False
+    peak_dt = nav.index[0]
+    trough_dt = nav.index[0]
+    min_dd = 0.0
+
+    for dt, val in dd.items():
+        v = float(val)
+        if v < -1e-6:
+            if not in_dd:
+                in_dd = True
+                # Peak is the previous bar right before entering drawdown
+                pos = nav.index.get_loc(dt)
+                peak_dt = nav.index[max(0, int(pos) - 1)] if isinstance(pos, int) else dt
+                trough_dt = dt
+                min_dd = v
+            elif v < min_dd:
+                min_dd = v
+                trough_dt = dt
+        elif in_dd:
+            episodes.append(
+                {
+                    "peak_date": peak_dt,
+                    "trough_date": trough_dt,
+                    "recovery_date": dt,
+                    "max_dd": min_dd,
+                }
+            )
+            in_dd = False
+            min_dd = 0.0
+
+    if in_dd:
+        episodes.append(
+            {
+                "peak_date": peak_dt,
+                "trough_date": trough_dt,
+                "recovery_date": None,
+                "max_dd": min_dd,
+            }
+        )
+
+    episodes.sort(key=lambda e: float(e["max_dd"]))
+    out: list[dict[str, Any]] = []
+    last_dt = nav.index[-1]
+    for ep in episodes[:top_n]:
+        p_dt = pd.Timestamp(ep["peak_date"])
+        t_dt = pd.Timestamp(ep["trough_date"])
+        r_dt = pd.Timestamp(ep["recovery_date"]) if ep["recovery_date"] is not None else None
+        decline_days = max(1, int((t_dt - p_dt).days))
+        total_days = int((r_dt - p_dt).days) if r_dt is not None else int((last_dt - p_dt).days)
+
+        bench_ret: float | None = None
+        if bench_nav is not None and not bench_nav.empty:
+            b_sub = bench_nav.loc[p_dt:t_dt].dropna()
+            if len(b_sub) >= 2 and float(b_sub.iloc[0]) > 0:
+                bench_ret = round(float((b_sub.iloc[-1] / b_sub.iloc[0] - 1.0) * 100.0), 2)
+
+        out.append(
+            {
+                "peak_date": p_dt.strftime("%Y-%m-%d"),
+                "trough_date": t_dt.strftime("%Y-%m-%d"),
+                "recovery_date": r_dt.strftime("%Y-%m-%d") if r_dt is not None else "尚未修复",
+                "max_dd": round(float(ep["max_dd"]) * 100.0, 2),
+                "decline_days": decline_days,
+                "total_days": total_days,
+                "bench_same_window": bench_ret,
+            }
+        )
+    return out
+
+
+def _compute_backtest_analytics(results: list[BacktestResult]) -> dict[str, Any]:
+    """Compute rich institutional backtest analytics: yearly/monthly returns, alpha, capture, DD episodes, attribution, trades."""
+    if not results:
+        return {}
+    bench = next((r for r in results if r.strategy_name == "benchmark_60_40"), results[-1])
+    bench_nav = bench.nav
+    bench_daily = bench_nav.pct_change().dropna()
+    bench_monthly = bench_nav.resample("ME").last().dropna().pct_change().dropna()
+
+    per_strategy: dict[str, dict[str, Any]] = {}
+    all_years: set[int] = set()
+
+    for res in results:
+        nav = res.nav.dropna()
+        m = res.metrics
+        daily = nav.pct_change().dropna()
+        monthly_nav = nav.resample("ME").last().dropna()
+        monthly_ret = monthly_nav.pct_change().dropna()
+
+        # YTD, 1Y, current underwater drawdown
+        last_dt = nav.index[-1]
+        ytd_base = nav[nav.index.year < last_dt.year]
+        ytd_ret = float(nav.iloc[-1] / ytd_base.iloc[-1] - 1.0) if not ytd_base.empty else float(nav.iloc[-1] / nav.iloc[0] - 1.0)
+        one_yr_cut = last_dt - pd.DateOffset(years=1)
+        sub_1y = nav.loc[one_yr_cut:]
+        ret_1y = float(sub_1y.iloc[-1] / sub_1y.iloc[0] - 1.0) if len(sub_1y) >= 2 else None
+        curr_dd = float(res.drawdown.iloc[-1]) if not res.drawdown.empty else 0.0
+
+        # Monthly win rate & payoff ratio
+        pos_m = monthly_ret[monthly_ret > 0]
+        neg_m = monthly_ret[monthly_ret <= 0]
+        m_payoff = (
+            round(float(pos_m.mean() / abs(neg_m.mean())), 2)
+            if (not pos_m.empty and not neg_m.empty and abs(float(neg_m.mean())) > 1e-8)
+            else None
+        )
+        best_m = round(float(monthly_ret.max() * 100.0), 2) if not monthly_ret.empty else None
+        worst_m = round(float(monthly_ret.min() * 100.0), 2) if not monthly_ret.empty else None
+
+        # Relative metrics vs 60/40 benchmark
+        excess_cagr = round((m.cagr - bench.metrics.cagr) * 100.0, 2)
+        aligned_d = pd.concat([daily.rename("s"), bench_daily.rename("b")], axis=1).dropna()
+        info_ratio: float | None = None
+        if len(aligned_d) >= 20:
+            ex = aligned_d["s"] - aligned_d["b"]
+            te = float(ex.std(ddof=1) * np.sqrt(252.0))
+            if te > 1e-8:
+                info_ratio = round(float((ex.mean() * 252.0) / te), 2)
+
+        aligned_m = pd.concat([monthly_ret.rename("s"), bench_monthly.rename("b")], axis=1).dropna()
+        up_cap: float | None = None
+        down_cap: float | None = None
+        if not aligned_m.empty:
+            up_sub = aligned_m[aligned_m["b"] > 0]
+            dn_sub = aligned_m[aligned_m["b"] < 0]
+            if not up_sub.empty and abs(float(up_sub["b"].mean())) > 1e-8:
+                up_cap = round(float(up_sub["s"].mean() / up_sub["b"].mean() * 100.0), 1)
+            if not dn_sub.empty and abs(float(dn_sub["b"].mean())) > 1e-8:
+                down_cap = round(float(dn_sub["s"].mean() / dn_sub["b"].mean() * 100.0), 1)
+
+        # Calendar year returns & Year x Month heatmap
+        yearly_map: dict[str, float] = {}
+        heatmap_rows: list[dict[str, Any]] = []
+        years_present = sorted(set(nav.index.year))
+        all_years.update(years_present)
+        for yr in years_present:
+            yr_nav = nav[nav.index.year == yr]
+            prev_nav = nav[nav.index.year < yr]
+            base_val = float(prev_nav.iloc[-1]) if not prev_nav.empty else float(yr_nav.iloc[0])
+            yr_ret = round(float((yr_nav.iloc[-1] / base_val - 1.0) * 100.0), 2) if base_val > 0 else 0.0
+            yearly_map[str(yr)] = yr_ret
+
+            m_vals: list[float | None] = []
+            for mo in range(1, 13):
+                mo_s = monthly_ret[(monthly_ret.index.year == yr) & (monthly_ret.index.month == mo)]
+                m_vals.append(round(float(mo_s.iloc[0] * 100.0), 2) if not mo_s.empty else None)
+            heatmap_rows.append({"year": yr, "months": m_vals, "ytd": yr_ret})
+        heatmap_rows.reverse()
+
+        # Market & FX attribution
+        attrib_items: list[dict[str, Any]] = []
+        if res.market_contrib is not None and not res.market_contrib.empty:
+            for k, v in res.market_contrib.items():
+                if np.isfinite(float(v)):
+                    attrib_items.append({"label": str(k), "value": round(float(v) * 100.0, 2)})
+        attrib_items.append({"label": "汇率 FX 贡献", "value": round(float(res.fx_return_contrib) * 100.0, 2)})
+
+        # Recent 15 trades
+        recent_trades: list[dict[str, Any]] = []
+        if res.trades is not None and not res.trades.empty:
+            tail_tr = res.trades.tail(15).iloc[::-1]
+            for _, tr in tail_tr.iterrows():
+                recent_trades.append(
+                    {
+                        "decision_date": pd.Timestamp(tr["decision_date"]).strftime("%Y-%m-%d"),
+                        "exec_date": pd.Timestamp(tr["exec_date"]).strftime("%Y-%m-%d"),
+                        "symbol": str(tr["symbol"]),
+                        "market": str(tr["market"]),
+                        "side": str(tr["side"]),
+                        "notional_base": round(float(tr["notional_base"]), 0),
+                        "cost_base": round(float(tr["cost_base"]), 1),
+                        "target_weight": round(float(tr["target_weight"]) * 100.0, 1),
+                    }
+                )
+
+        per_strategy[res.strategy_name] = {
+            "strategy_name": res.strategy_name,
+            "start_date": m.start_date,
+            "end_date": m.end_date,
+            "cagr": round(m.cagr * 100.0, 2),
+            "total_return": round(m.total_return * 100.0, 2),
+            "ytd_return": round(ytd_ret * 100.0, 2),
+            "ret_1y": round(ret_1y * 100.0, 2) if ret_1y is not None else None,
+            "ann_vol": round(m.annual_volatility * 100.0, 2),
+            "sharpe": round(m.sharpe, 2),
+            "sortino": round(m.sortino, 2),
+            "max_dd": round(m.max_drawdown * 100.0, 2),
+            "curr_dd": round(curr_dd * 100.0, 2),
+            "calmar": round(m.calmar, 2),
+            "max_dd_duration_days": int(m.max_dd_duration_days),
+            "win_rate_monthly": round(m.win_rate_monthly * 100.0, 1),
+            "monthly_payoff": m_payoff,
+            "best_month": best_m,
+            "worst_month": worst_m,
+            "annual_turnover": round(m.annual_turnover * 100.0, 1),
+            "total_cost_drag": round(m.total_cost_drag * 100.0, 2),
+            "n_trades": int(m.n_trades),
+            "fx_return_contrib": round(float(res.fx_return_contrib) * 100.0, 2),
+            "excess_cagr": excess_cagr,
+            "info_ratio": info_ratio,
+            "up_capture": up_cap,
+            "down_capture": down_cap,
+            "yearly_returns": yearly_map,
+            "monthly_heatmap": heatmap_rows,
+            "attribution": attrib_items,
+            "top_drawdowns": _extract_top_drawdowns(nav, bench_nav=bench_nav, top_n=5),
+            "recent_trades": recent_trades,
+        }
+
+    # Macro A/B comparison pairs
+    macro_ab_pairs: list[dict[str, Any]] = []
+    for base_name in ["trend_risk_parity", "dual_momentum"]:
+        mac_name = f"{base_name}+macro"
+        if base_name in per_strategy and mac_name in per_strategy:
+            b_obj = per_strategy[base_name]
+            m_obj = per_strategy[mac_name]
+            d_cagr = round(m_obj["cagr"] - b_obj["cagr"], 2)
+            d_dd = round(abs(b_obj["max_dd"]) - abs(m_obj["max_dd"]), 2)  # positive = reduced drawdown
+            d_sharpe = round(m_obj["sharpe"] - b_obj["sharpe"], 2)
+            d_calmar = round(m_obj["calmar"] - b_obj["calmar"], 2)
+            verdict = (
+                f"叠加宏观风控后，最大回撤收窄 {d_dd:+.2f}%，夏普 {d_sharpe:+.2f}，卡玛 {d_calmar:+.2f}"
+                if d_dd >= 0
+                else f"叠加宏观风控后，CAGR {d_cagr:+.2f}%，夏普 {d_sharpe:+.2f}"
+            )
+            macro_ab_pairs.append(
+                {
+                    "base": base_name,
+                    "macro": mac_name,
+                    "base_cagr": b_obj["cagr"],
+                    "macro_cagr": m_obj["cagr"],
+                    "delta_cagr": d_cagr,
+                    "base_dd": b_obj["max_dd"],
+                    "macro_dd": m_obj["max_dd"],
+                    "dd_saved": d_dd,
+                    "base_sharpe": b_obj["sharpe"],
+                    "macro_sharpe": m_obj["sharpe"],
+                    "delta_sharpe": d_sharpe,
+                    "delta_calmar": d_calmar,
+                    "verdict": verdict,
+                }
+            )
+
+    sorted_years = [str(y) for y in sorted(all_years)]
+    yearly_matrix = {
+        "years": sorted_years,
+        "rows": [
+            {
+                "strategy": r.strategy_name,
+                "values": [per_strategy[r.strategy_name]["yearly_returns"].get(y) for y in sorted_years],
+                "total_return": per_strategy[r.strategy_name]["total_return"],
+                "cagr": per_strategy[r.strategy_name]["cagr"],
+            }
+            for r in results
+        ],
+    }
+
+    return {
+        "order": [r.strategy_name for r in results],
+        "benchmark_name": bench.strategy_name,
+        "strategies": per_strategy,
+        "macro_ab": macro_ab_pairs,
+        "yearly_matrix": yearly_matrix,
+    }
+
+
+def _build_plotly_risk_return_scatter_html(results: list[BacktestResult]) -> str:
+    """Build interactive Risk-Return Efficient Frontier scatter plot (Ann Vol vs CAGR, colored by Sharpe)."""
+    fig = go.Figure()
+    palette = ["#2563eb", "#0891b2", "#7c3aed", "#d97706", "#64748b", "#059669"]
+    for idx, res in enumerate(results):
+        m = res.metrics
+        fig.add_trace(
+            go.Scatter(
+                x=[m.annual_volatility * 100.0],
+                y=[m.cagr * 100.0],
+                mode="markers+text",
+                name=res.strategy_name,
+                text=[res.strategy_name],
+                textposition="top center",
+                marker={
+                    "size": max(14, min(30, 12 + max(0.0, m.sharpe) * 10)),
+                    "color": palette[idx % len(palette)],
+                    "line": {"width": 1.5, "color": "#ffffff"},
+                },
+                hovertemplate=(
+                    f"<b>{res.strategy_name}</b><br>"
+                    f"CAGR: {m.cagr * 100:.2f}%<br>"
+                    f"年化波动率: {m.annual_volatility * 100:.2f}%<br>"
+                    f"夏普比率: {m.sharpe:.2f}<br>"
+                    f"最大回撤: {m.max_drawdown * 100:.2f}%<br>"
+                    f"卡玛比率: {m.calmar:.2f}<extra></extra>"
+                ),
+            )
+        )
+    fig.update_layout(
+        height=350,
+        margin={"l": 56, "r": 24, "t": 24, "b": 64},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        showlegend=False,
+        xaxis={"title": "年化波动率 Ann Vol (%) ← 越左越稳", "gridcolor": "rgba(148,163,184,0.18)"},
+        yaxis={"title": "年化复合收益 CAGR (%) ↑ 越高越好", "gridcolor": "rgba(148,163,184,0.18)"},
+    )
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
+def _build_plotly_rolling_backtest_html(results: list[BacktestResult]) -> str:
+    """Build 2-row interactive Rolling 252D Return (%) & Rolling 252D Sharpe stability chart."""
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.12,
+        subplot_titles=(
+            "滚动 1 年 (252 交易日) 收益率 (%)",
+            "滚动 1 年 (252 交易日) 夏普比率（稳定性检验）",
+        ),
+    )
+    palette = ["#2563eb", "#0891b2", "#7c3aed", "#d97706", "#64748b", "#059669"]
+    # Focus on top strategies + 60/40 benchmark to keep curves super readable
+    focus_names = {
+        results[0].strategy_name,
+        "trend_risk_parity+macro",
+        "dual_momentum",
+        "benchmark_60_40",
+    }
+    shown = [r for r in results if r.strategy_name in focus_names] or results[:4]
+
+    for idx, res in enumerate(shown):
+        color = palette[idx % len(palette)]
+        nav = res.nav.dropna()
+        if len(nav) < 260:
+            continue
+        r1y = (nav / nav.shift(252) - 1.0).dropna() * 100.0
+        dret = nav.pct_change().dropna()
+        r_sharpe = (
+            (dret.rolling(252).mean() * 252.0)
+            / (dret.rolling(252).std(ddof=1) * np.sqrt(252.0))
+        ).replace([np.inf, -np.inf], np.nan).dropna()
+
+        dash = "dot" if res.strategy_name.startswith("benchmark") else "solid"
+        width = 2.4 if idx == 0 else 1.7
+        fig.add_trace(
+            go.Scatter(
+                x=r1y.index,
+                y=r1y.values,
+                name=res.strategy_name,
+                line={"color": color, "width": width, "dash": dash},
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=r_sharpe.index,
+                y=r_sharpe.values,
+                name=f"{res.strategy_name} Sharpe",
+                line={"color": color, "width": width, "dash": dash},
+                showlegend=False,
+            ),
+            row=2,
+            col=1,
+        )
+
+    fig.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.6)", row=1, col=1)
+    fig.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.6)", row=2, col=1)
+    fig.add_hline(y=1.0, line_dash="dot", line_color="rgba(5,150,105,0.45)", row=2, col=1)
+    fig.update_layout(
+        height=490,
+        margin={"l": 52, "r": 20, "t": 40, "b": 68},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#64748b"},
+        hovermode="x unified",
+        legend={"orientation": "h", "yanchor": "top", "y": -0.12, "x": 0},
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.18)")
+    return fig.to_html(full_html=False, include_plotlyjs=False)
+
+
 def build_dashboard_report(
     store: DuckDBStore,
     settings: SettingsConfig,
@@ -1061,6 +1454,7 @@ def build_dashboard_report(
 
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
     cond_stats = _compute_conditional_stats(watch_df)
+    bt_analytics = _compute_backtest_analytics(results)
     archives = _scan_report_archives(reports_root or (project_root() / "reports"))
 
     # Plotly HTML snippets (include Plotly JS once on the landing trend chart)
@@ -1070,6 +1464,8 @@ def build_dashboard_report(
     rolling_corr_plot_html = _build_plotly_rolling_corr_html(store, bars_df, watch_df)
     winrate_plot_html = _build_plotly_winrate_chart_html(cond_stats)
     nav_plot_html = _build_plotly_nav_html(results, include_js=False)
+    risk_return_plot_html = _build_plotly_risk_return_scatter_html(results)
+    rolling_bt_plot_html = _build_plotly_rolling_backtest_html(results)
     exp_plot_html = _build_plotly_exposure_html(results[0], universe)
 
     # Top KPI cards: prioritize latest daily closes & 1D moves for ^GSPC, ^NDX, ^SOX, ^HSI
@@ -1099,22 +1495,32 @@ def build_dashboard_report(
             f"<div class='card' style='margin:0'><div class='sub'>夏普 / 卡玛</div><div class='kpi-val'>{primary_m.sharpe:.2f} / {primary_m.calmar:.2f}</div><div class='sub'>最大回撤 {_fmt_pct(primary_m.max_drawdown)}</div></div>",
         ]
     kpi_rows_html = []
+    bt_strats = bt_analytics.get("strategies", {})
     for idx, res in enumerate(results):
         m = res.metrics
+        extra = bt_strats.get(res.strategy_name, {})
+        ret1y = extra.get("ret_1y")
+        ex_cagr = extra.get("excess_cagr")
         hl = " class='highlight-row'" if idx == 0 else ""
+        r1y_s = f"{ret1y:+.2f}%" if ret1y is not None else "N/A"
+        ex_s = f"{ex_cagr:+.2f}%" if ex_cagr is not None else "—"
         kpi_rows_html.append(
             f"<tr{hl}>"
             f"<td><b>{html.escape(res.strategy_name)}</b></td>"
-            f"<td>{m.start_date} → {m.end_date}</td>"
-            f"<td>{_fmt_pct(m.cagr)}</td>"
+            f"<td><b>{_fmt_pct(m.cagr)}</b></td>"
             f"<td>{_fmt_pct(m.total_return)}</td>"
+            f"<td>{r1y_s}</td>"
+            f"<td>{ex_s}</td>"
             f"<td>{_fmt_pct(m.annual_volatility)}</td>"
             f"<td><b>{m.sharpe:.2f}</b></td>"
             f"<td>{m.sortino:.2f}</td>"
-            f"<td>{_fmt_pct(m.max_drawdown)}</td>"
+            f"<td class='neg'>{_fmt_pct(m.max_drawdown)}</td>"
+            f"<td>{m.max_dd_duration_days}天</td>"
             f"<td>{m.calmar:.2f}</td>"
+            f"<td>{_fmt_pct(m.win_rate_monthly)}</td>"
             f"<td>{_fmt_pct(m.annual_turnover)}</td>"
             f"<td>{_fmt_pct(m.total_cost_drag)}</td>"
+            f"<td>{m.n_trades}</td>"
             f"</tr>"
         )
 
@@ -1127,6 +1533,7 @@ def build_dashboard_report(
         "macro_monitor": macro_report.model_dump(),
         "events_earnings": events_report.model_dump(),
         "holdings_monitor": holdings_report.model_dump(),
+        "backtest": bt_analytics,
         "correlations": corr_data,
         "conditional": cond_stats,
         "archives": archives,
@@ -1405,30 +1812,101 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 3: Overview & Backtest -->
+    <!-- Tab 3: Institutional Backtest & NAV Studio -->
     <section id="tab-overview" class="panel">
+      <div class="card" id="bt-health-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🏆 策略回测深度体检（点击一键切换主观察策略）</h2>
+            <div class="sub">全样本严格因果模拟（T 收盘 UTC 截断 → T+1 开盘成交 · 含佣金/滑点与多币种汇率折算）</div>
+          </div>
+          <div id="bt-switcher" style="display:flex; gap:6px; flex-wrap:wrap"></div>
+        </div>
+        <div id="bt-kpi-cards" class="kpi-grid" style="margin-bottom:12px"></div>
+        <div id="bt-macro-ab" class="alloc-grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-bottom:0"></div>
+      </div>
+
       <div class="card">
-        <h2>多策略与宏观风控 A/B 绩效对比</h2>
+        <h2>📊 全策略绩效全景对比（含近1年收益、相对60/40超额 Alpha、月度胜率、最长修复天数与交易笔数）</h2>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Strategy</th><th>Window</th><th>CAGR</th><th>Total Ret</th>
-                <th>Ann Vol</th><th>Sharpe</th><th>Sortino</th><th>Max DD</th>
-                <th>Calmar</th><th>Ann Turnover</th><th>Cost Drag</th>
+                <th>Strategy</th><th>CAGR</th><th>总回报</th><th>近1年</th><th>超额 60/40</th>
+                <th>年化波动</th><th>Sharpe</th><th>Sortino</th><th>最大回撤</th><th>最长修复</th>
+                <th>Calmar</th><th>月胜率</th><th>年换手</th><th>成本拖累</th><th>交易笔数</th>
               </tr>
             </thead>
             <tbody class="mono">{''.join(kpi_rows_html)}</tbody>
           </table>
         </div>
       </div>
+
       <div class="card">
-        <h2>策略净值曲线与水下回撤（默认聚焦近 2 年，可一键切换区间与对数坐标）</h2>
+        <h2>📈 策略净值曲线与水下回撤（默认聚焦近 2 年，可一键切换区间与对数坐标）</h2>
         {nav_plot_html}
       </div>
+
+      <div class="card" id="bt-frontier-section">
+        <h2>🎯 风险–收益前沿对比（左上角 = 高收益 + 低波动最优区，气泡越大夏普越高）</h2>
+        {risk_return_plot_html}
+      </div>
+
+      <div class="card" id="bt-calendar-section">
+        <h2>📅 逐年自然年收益横向对比（检验每轮牛熊年份稳定性，绿色正收益 / 红色负收益）</h2>
+        <div class="table-wrap" style="margin-bottom:16px">
+          <table id="bt-yearly-table" class="mono"></table>
+        </div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:8px" id="bt-monthly-title">🗓️ 选中策略月度收益热力日历</div>
+        <div class="table-wrap">
+          <table id="bt-monthly-heatmap" class="mono"></table>
+        </div>
+      </div>
+
+      <div class="card" id="bt-attribution-section">
+        <h2 id="bt-attrib-title">🌍 跨市场收益归因（US / CN / HK / CASH + 汇率 FX 贡献）</h2>
+        <div class="sub" style="margin-bottom:10px">拆解策略总收益到底来自美股、A股、港股、现金替代还是多币种汇率变动</div>
+        <div id="bt-attribution-bars"></div>
+      </div>
+
+      <div class="card">
+        <h2>📉 滚动 1 年收益与滚动夏普稳定性检验（防范单一牛市年份幸存者偏差）</h2>
+        {rolling_bt_plot_html}
+      </div>
+
+      <div class="card" id="bt-drawdown-section">
+        <h2 id="bt-dd-title">🛡️ 历史前 5 大深度回撤期拆解（对比同期 60/40 基准抗跌表现）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>排名</th><th>峰值日期</th><th>谷底日期</th><th>创回新高日</th>
+                <th>最大回撤深度</th><th>下跌天数</th><th>总水下天数</th><th>同期 60/40 涨跌</th>
+              </tr>
+            </thead>
+            <tbody id="bt-dd-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card">
         <h2>动态市场仓位分布（{html.escape(results[0].strategy_name)}）</h2>
         {exp_plot_html}
+      </div>
+
+      <div class="card" id="bt-trades-section">
+        <h2 id="bt-trades-title">🧾 近期 15 笔因果模拟调仓流水（T 收盘决策 → T+1 开盘执行）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>决策日</th><th>执行日 (T+1)</th><th>方向</th><th>代码</th><th>市场</th>
+                <th>成交金额 ({html.escape(settings.base_currency)})</th><th>交易成本</th><th>执行后目标权重</th>
+              </tr>
+            </thead>
+            <tbody id="bt-trades-tbody" class="mono"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -2491,8 +2969,147 @@ def build_dashboard_report(
       </tr>`).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无后续排期</td></tr>`;
     }}
 
+    // Render Institutional Backtest & NAV Studio Tab
+    function renderOverviewTab() {{
+      const bt = DATA.backtest || {{}};
+      const order = bt.order || [];
+      const strats = bt.strategies || {{}};
+      if (!order.length) return;
+      let activeStrat = order[0];
+
+      const sw = document.getElementById("bt-switcher");
+      sw.innerHTML = order.map(k => `<button class="btn ${{k === activeStrat ? 'active' : ''}}" data-btstrat="${{k}}">${{k}}</button>`).join("");
+
+      // Macro Overlay A/B Cards
+      const abList = bt.macro_ab || [];
+      document.getElementById("bt-macro-ab").innerHTML = abList.length ? abList.map(p => `
+        <div class="alloc-item">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+            <b>⚖️ 宏观风控 A/B：${{p.base}} vs +macro</b>
+            <span class="pill ${{p.dd_saved >= 0 ? 'bull' : 'neutral'}}">回撤收窄 ${{p.dd_saved >= 0 ? '+' : ''}}${{p.dd_saved.toFixed(2)}}%</span>
+          </div>
+          <div class="sub mono" style="font-size:12px">
+            CAGR ${{p.base_cagr.toFixed(2)}}% → <b>${{p.macro_cagr.toFixed(2)}}%</b> (${{p.delta_cagr >= 0 ? '+' : ''}}${{p.delta_cagr.toFixed(2)}}%) ·
+            MaxDD ${{p.base_dd.toFixed(2)}}% → <b>${{p.macro_dd.toFixed(2)}}%</b> ·
+            Sharpe ${{p.base_sharpe.toFixed(2)}} → <b>${{p.macro_sharpe.toFixed(2)}}</b>
+          </div>
+          <div class="sub" style="margin-top:3px;font-size:12px">${{p.verdict}}</div>
+        </div>`).join("") : "";
+
+      // Calendar Year Comparison Matrix
+      const ym = bt.yearly_matrix || {{ years: [], rows: [] }};
+      const yTbl = document.getElementById("bt-yearly-table");
+      if (ym.years && ym.years.length) {{
+        yTbl.innerHTML = `
+          <thead><tr>
+            <th>策略 Strategy</th>${{ym.years.map(y => `<th style="text-align:center">${{y}}</th>`).join("")}}<th>CAGR</th><th>总回报</th>
+          </tr></thead>
+          <tbody>
+            ${{ym.rows.map((r, i) => `<tr class="${{i === 0 ? 'highlight-row' : ''}}">
+              <td><b>${{r.strategy}}</b></td>
+              ${{r.values.map(v => {{
+                if (v === null || v === undefined) return `<td style="text-align:center;color:var(--muted)">—</td>`;
+                const bg = v >= 0 ? `rgba(5,150,105,${{Math.min(0.42, 0.06 + Math.abs(v)/45).toFixed(2)}})` : `rgba(220,38,38,${{Math.min(0.42, 0.06 + Math.abs(v)/45).toFixed(2)}})`;
+                return `<td style="text-align:center;font-weight:600;background:${{bg}}">${{v >= 0 ? '+' : ''}}${{v.toFixed(1)}}%</td>`;
+              }}).join("")}}
+              <td><b>${{r.cagr.toFixed(2)}}%</b></td>
+              <td><b>${{r.total_return.toFixed(1)}}%</b></td>
+            </tr>`).join("")}}
+          </tbody>`;
+      }}
+
+      function showStrat(name) {{
+        activeStrat = name;
+        sw.querySelectorAll(".btn").forEach(b => b.classList.toggle("active", b.dataset.btstrat === name));
+        const s = strats[name];
+        if (!s) return;
+
+        // 6 KPI Cards
+        const kpis = [
+          {{ t: "📈 年化收益 CAGR / 总回报", v: `${{s.cagr.toFixed(2)}}% / ${{s.total_return.toFixed(1)}}%`, s: `YTD ${{s.ytd_return >= 0 ? '+' : ''}}${{s.ytd_return.toFixed(2)}}% · 近1年 ${{s.ret_1y != null ? (s.ret_1y >= 0 ? '+' : '') + s.ret_1y.toFixed(2) + '%' : 'N/A'}}` }},
+          {{ t: "🏅 风险调整收益 (Sharpe / Calmar)", v: `${{s.sharpe.toFixed(2)}} / ${{s.calmar.toFixed(2)}}`, s: `Sortino ${{s.sortino.toFixed(2)}} · 年化波动率 ${{s.ann_vol.toFixed(2)}}%` }},
+          {{ t: "🛡️ 最大回撤 / 当前水下深度", v: `${{s.max_dd.toFixed(2)}}% / ${{s.curr_dd.toFixed(2)}}%`, s: `最长水下修复 ${{s.max_dd_duration_days}} 天（距历史新高 ${{s.curr_dd.toFixed(2)}}%）` }},
+          {{ t: "🎯 月度胜率 & 月盈亏比", v: `${{s.win_rate_monthly.toFixed(1)}}% · ${{s.monthly_payoff != null ? s.monthly_payoff.toFixed(2) + 'x' : '—'}}`, s: `最佳单月 ${{s.best_month != null ? '+' + s.best_month.toFixed(1) + '%' : '—'}} · 最差单月 ${{s.worst_month != null ? s.worst_month.toFixed(1) + '%' : '—'}}` }},
+          {{ t: "⚡ 相对 60/40 超额 & 牛熊捕获", v: `Alpha ${{s.excess_cagr >= 0 ? '+' : ''}}${{s.excess_cagr.toFixed(2)}}% (IR ${{s.info_ratio != null ? s.info_ratio.toFixed(2) : '—'}})`, s: `上行捕获 ${{s.up_capture != null ? s.up_capture.toFixed(0) + '%' : '—'}} · 下行捕获 ${{s.down_capture != null ? s.down_capture.toFixed(0) + '%' : '—'}}（越低越抗跌）` }},
+          {{ t: "⚙️ 换手、摩擦成本与汇率贡献", v: `换手 ${{s.annual_turnover.toFixed(1)}}% · ${{s.n_trades}} 笔`, s: `累计成本拖累 ${{s.total_cost_drag.toFixed(2)}}% · 汇率 FX 贡献 ${{s.fx_return_contrib >= 0 ? '+' : ''}}${{s.fx_return_contrib.toFixed(2)}}%` }},
+        ];
+        document.getElementById("bt-kpi-cards").innerHTML = kpis.map(c =>
+          `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:17px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+        ).join("");
+
+        // Monthly Return Heatmap
+        document.getElementById("bt-monthly-title").textContent = `🗓️ 月度收益热力日历（${{name}}）`;
+        const mh = s.monthly_heatmap || [];
+        const monthsHdr = ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"];
+        document.getElementById("bt-monthly-heatmap").innerHTML = `
+          <thead><tr><th>年份</th>${{monthsHdr.map(m => `<th style="text-align:center">${{m}}</th>`).join("")}}<th>全年</th></tr></thead>
+          <tbody>
+            ${{mh.map(row => `<tr>
+              <td><b>${{row.year}}</b></td>
+              ${{row.months.map(v => {{
+                if (v === null || v === undefined) return `<td style="text-align:center;color:var(--muted)">—</td>`;
+                const bg = v >= 0 ? `rgba(5,150,105,${{Math.min(0.45, 0.06 + Math.abs(v)/14).toFixed(2)}})` : `rgba(220,38,38,${{Math.min(0.45, 0.06 + Math.abs(v)/14).toFixed(2)}})`;
+                return `<td style="text-align:center;background:${{bg}}">${{v >= 0 ? '+' : ''}}${{v.toFixed(1)}}%</td>`;
+              }}).join("")}}
+              <td class="${{row.ytd >= 0 ? 'pos' : 'neg'}}"><b>${{row.ytd >= 0 ? '+' : ''}}${{row.ytd.toFixed(1)}}%</b></td>
+            </tr>`).join("")}}
+          </tbody>`;
+
+        // Market & FX Attribution Diverging Bars
+        document.getElementById("bt-attrib-title").textContent = `🌍 跨市场收益归因与汇率贡献（${{name}}）`;
+        const attr = (s.attribution || []).slice().sort((a, b) => b.value - a.value);
+        const maxAbs = Math.max(5.0, ...attr.map(a => Math.abs(a.value)));
+        document.getElementById("bt-attribution-bars").innerHTML = attr.map(a => {{
+          const pct = Math.min(50, (Math.abs(a.value) / maxAbs) * 48);
+          const left = a.value >= 0 ? 50 : (50 - pct);
+          const color = a.value >= 0 ? "var(--ok)" : "var(--err)";
+          return `
+            <div class="div-bar-row">
+              <div style="font-weight:600">${{a.label}}</div>
+              <div class="div-bar-track">
+                <div class="div-bar-zero"></div>
+                <div class="div-bar-fill" style="left:${{left.toFixed(1)}}%;width:${{pct.toFixed(1)}}%;background:${{color}}"></div>
+              </div>
+              <div class="mono ${{a.value >= 0 ? 'pos' : 'neg'}}" style="text-align:right;font-weight:700">${{a.value >= 0 ? '+' : ''}}${{a.value.toFixed(2)}}%</div>
+            </div>`;
+        }}).join("");
+
+        // Top 5 Drawdown Episodes
+        document.getElementById("bt-dd-title").textContent = `🛡️ 历史前 5 大深度回撤期拆解（${{name}} vs 同期 60/40 基准）`;
+        const dds = s.top_drawdowns || [];
+        document.getElementById("bt-dd-tbody").innerHTML = dds.length ? dds.map((d, i) => `<tr>
+          <td style="text-align:center">#${{i + 1}}</td>
+          <td>${{d.peak_date}}</td>
+          <td>${{d.trough_date}}</td>
+          <td>${{d.recovery_date === "尚未修复" ? '<span class="pill bear">尚未修复</span>' : d.recovery_date}}</td>
+          <td class="neg"><b>${{d.max_dd.toFixed(2)}}%</b></td>
+          <td>${{d.decline_days}} 天</td>
+          <td>${{d.total_days}} 天</td>
+          <td class="${{d.bench_same_window != null && d.bench_same_window < d.max_dd ? 'neg' : ''}}">${{d.bench_same_window != null ? (d.bench_same_window >= 0 ? '+' : '') + d.bench_same_window.toFixed(2) + '%' : '—'}}</td>
+        </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">无显著回撤记录</td></tr>`;
+
+        // Recent 15 Trades
+        document.getElementById("bt-trades-title").textContent = `🧾 近期 15 笔因果模拟调仓流水（${{name}}）`;
+        const trs = s.recent_trades || [];
+        document.getElementById("bt-trades-tbody").innerHTML = trs.length ? trs.map(t => `<tr>
+          <td>${{t.decision_date}}</td>
+          <td>${{t.exec_date}}</td>
+          <td style="text-align:center"><span class="pill ${{t.side === 'BUY' ? 'bull' : 'bear'}}">${{t.side}}</span></td>
+          <td><b>${{t.symbol}}</b></td>
+          <td style="text-align:center">${{t.market}}</td>
+          <td>${{t.notional_base >= 0 ? '+' : ''}}${{Math.round(t.notional_base).toLocaleString()}}</td>
+          <td style="color:var(--muted)">${{t.cost_base.toFixed(1)}}</td>
+          <td>${{t.target_weight.toFixed(1)}}%</td>
+        </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无交易流水</td></tr>`;
+      }}
+
+      sw.querySelectorAll(".btn").forEach(b => b.addEventListener("click", () => showStrat(b.dataset.btstrat)));
+      showStrat(activeStrat);
+    }}
+
     renderWatchTab();
     renderMacroTab();
+    renderOverviewTab();
     renderSignalsTab();
     renderFactorsTab();
     renderArchivesTab();
