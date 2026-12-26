@@ -13,10 +13,12 @@ from plotly.subplots import make_subplots
 
 from quant_mvp.backtest.engine import BacktestResult, CrossMarketBacktester
 from quant_mvp.config import (
+    InstitutionalConfig,
     MacroCalendarConfig,
     SettingsConfig,
     UniverseConfig,
     WatchlistConfig,
+    load_institutional,
     load_macro_calendar,
     project_root,
 )
@@ -25,6 +27,7 @@ from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_
 from quant_mvp.strategies import build_strategy
 from quant_mvp.strategies.macro_regime import MacroPanel
 from quant_mvp.watch.digest import MarketWatchDigest, build_market_watch_digest
+from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
 
 
@@ -564,6 +567,7 @@ def build_dashboard_report(
     universe: UniverseConfig,
     watchlist: WatchlistConfig | None = None,
     macro_calendar: MacroCalendarConfig | None = None,
+    institutional_cfg: InstitutionalConfig | None = None,
     start_date: date | None = date(2016, 1, 1),
     end_date: date | None = None,
     include_macro: bool = True,
@@ -576,8 +580,11 @@ def build_dashboard_report(
     bars_df = store.read_all_bars()
     watch_df = store.read_watchlist_bars()
     macro_df = store.read_macro_series()
+    fund_13f_df = store.read_fund_13f()
+    etf_hold_df = store.read_etf_holdings()
     macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
     cal = macro_calendar or load_macro_calendar()
+    inst_cfg = institutional_cfg or load_institutional()
 
     bt = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=True)
     bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
@@ -631,6 +638,7 @@ def build_dashboard_report(
         ("trend_risk_parity", "trend_risk_parity", False),
         ("trend_risk_parity+macro", "trend_risk_parity", True),
         ("dual_momentum", "dual_momentum", False),
+        ("dual_momentum+macro", "dual_momentum", True),
     ]:
         if use_macro and (macro_panel is None or macro_panel.close.empty):
             continue
@@ -646,6 +654,14 @@ def build_dashboard_report(
             macro_panel=macro_panel if use_macro else None,
         )
         signal_cards[label] = {
+            "as_of_utc": payload.as_of_utc,
+            "macro_scale": payload.macro_scale,
+            "gross_risk_weight": payload.gross_risk_weight,
+            "cash_weight": payload.cash_weight,
+            "est_turnover": payload.est_turnover,
+            "buy_count": payload.buy_count,
+            "sell_count": payload.sell_count,
+            "hold_count": payload.hold_count,
             "actions": [a.model_dump() for a in payload.actions],
             "warnings": payload.quality_warnings,
         }
@@ -666,6 +682,14 @@ def build_dashboard_report(
         watch_df=watch_df,
         calendar=cal,
         alert_cfg=settings.watch_alerts,
+    )
+
+    combined_px = pd.concat([bars_df, watch_df], ignore_index=True) if (not bars_df.empty or not watch_df.empty) else pd.DataFrame()
+    holdings_report = build_holdings_monitor_report(
+        inst_cfg=inst_cfg,
+        fund_13f_df=fund_13f_df,
+        etf_holdings_df=etf_hold_df,
+        price_df=combined_px,
     )
 
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
@@ -732,6 +756,7 @@ def build_dashboard_report(
         "signals": signal_cards,
         "watch": watch_payload,
         "macro_monitor": macro_report.model_dump(),
+        "holdings_monitor": holdings_report.model_dump(),
         "correlations": corr_data,
         "conditional": cond_stats,
         "archives": archives,
@@ -862,7 +887,7 @@ def build_dashboard_report(
       <button class="btn active" data-tab="watch">1. 每日涨跌幅与近1-2年趋势</button>
       <button class="btn" data-tab="macro">2. 🏛️ 美联储与宏观监测</button>
       <button class="btn" data-tab="overview">3. 策略回测与净值</button>
-      <button class="btn" data-tab="signals">4. 持仓与调仓信号</button>
+      <button class="btn" data-tab="signals">4. 持仓、调仓信号与机构/ETF追踪</button>
       <button class="btn" data-tab="factors">5. 驱动因子与历史胜率</button>
       <button class="btn" data-tab="archives">6. 历史报告归档</button>
     </nav>
@@ -968,16 +993,17 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 3: Holdings & Signals -->
+    <!-- Tab 4: Holdings, Rebalance Signals, 13F Superinvestors & Popular ETF Holdings -->
     <section id="tab-signals" class="panel">
       <div class="card">
         <div class="controls">
           <div>
-            <h2 style="margin:0">最新目标持股占比与调仓指令单</h2>
-            <div class="sub">对比 `data/state/portfolio_state.json` 当前持仓自动生成 BUY / SELL / HOLD 清单</div>
+            <h2 style="margin:0">📊 我的量化持仓与调仓指令单（深度归因版）</h2>
+            <div class="sub">对比 `data/state/portfolio_state.json` 当前持仓 · 展示策略原权重 vs 宏观风控调整、动量/波动归因、预估股数与调仓原因</div>
           </div>
           <div id="sig-switcher" style="display:flex; gap:6px; flex-wrap:wrap"></div>
         </div>
+        <div id="signal-kpis" class="kpi-grid" style="margin-bottom:12px"></div>
         <div id="alloc-bar" class="bar-stack"></div>
         <div id="alloc-cards" class="alloc-grid"></div>
         <div class="table-wrap">
@@ -985,10 +1011,98 @@ def build_dashboard_report(
             <thead>
               <tr>
                 <th>Action</th><th>Symbol</th><th>名称</th><th>市场</th>
-                <th>当前权重</th><th>目标权重</th><th>变动</th><th>预计金额</th><th>最新收盘</th>
+                <th>当前权重</th><th>策略原权重</th><th>宏观后目标</th><th>变动 Δ</th>
+                <th>预计金额</th><th>预估股数</th><th>20日 / 60日动量</th><th>60日波动</th><th>最新收盘</th><th>调仓依据</th>
               </tr>
             </thead>
             <tbody id="signal-tbody" class="mono"></tbody>
+          </table>
+        </div>
+        <div style="margin-top:16px">
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px">🔀 多策略目标权重横向对比（快速识别模型共识与分歧）</div>
+          <div class="table-wrap">
+            <table id="strategy-matrix-table" class="mono"></table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="inst-13f-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🏛️ 顶级机构基金 13F 持仓与季度重大变动（SEC EDGAR 官方直连）</h2>
+            <div class="sub">覆盖巴菲特、桥水、木头姐 ARK、高瓴 HHLR、李录、大卫·泰珀、科图、德鲁肯米勒 8 大机构 · 自动对比连续两期 13F-HR 标记新建/加仓/减仓/清仓</div>
+          </div>
+        </div>
+        <div id="consensus-grid" class="alloc-grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-bottom:14px"></div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:8px">📋 8 大顶级基金最新 13F 总览（点击任意基金切换下方详细变动表）</div>
+        <div class="table-wrap" style="margin-bottom:14px">
+          <table>
+            <thead>
+              <tr>
+                <th>基金名称</th><th>风格</th><th>报告期 (对比上期)</th><th>13F 总市值 ($M)</th>
+                <th>环比</th><th>持仓数 / Top10</th><th>新建 / 加仓 / 减仓 / 清仓</th><th>重点调仓摘要</th>
+              </tr>
+            </thead>
+            <tbody id="fund-overview-tbody"></tbody>
+          </table>
+        </div>
+        <div class="controls">
+          <div id="fund-switcher" style="display:flex; gap:6px; flex-wrap:wrap"></div>
+          <div id="fund-filter-btns" style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-fmode="MOVES">🔥 仅看重大变动</button>
+            <button class="btn" data-fmode="BUY">📈 仅新建/加仓</button>
+            <button class="btn" data-fmode="SELL">📉 仅减仓/清仓</button>
+            <button class="btn" data-fmode="ALL">全部重点持仓</button>
+          </div>
+        </div>
+        <div id="fund-detail-meta" class="sub" style="margin-bottom:8px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>动作</th><th>代码 / CUSIP</th><th>公司名称</th><th>期权</th>
+                <th>最新权重</th><th>上期权重</th><th>权重变动 Δ</th><th>持股变动 %</th>
+                <th>最新市值 ($M)</th><th>市值变动 ($M)</th>
+              </tr>
+            </thead>
+            <tbody id="fund-detail-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" id="popular-etf-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">📦 热门 ETF 持仓结构与变动追踪（美股 + 中概 + 港股）</h2>
+            <div class="sub">每日自动留存前十大重仓快照对比权重/排名变动，同时联动 20 日价格权重漂移、收益贡献与同季顶级基金 13F 动向</div>
+          </div>
+        </div>
+        <div class="table-wrap" style="margin-bottom:14px">
+          <table>
+            <thead>
+              <tr>
+                <th>ETF</th><th>名称</th><th>类别</th><th>最新价</th>
+                <th>今日</th><th>5日</th><th>20日</th><th>量比</th>
+                <th>Top10 集中度</th><th>核心行业占比</th><th>持仓变动摘要</th>
+              </tr>
+            </thead>
+            <tbody id="etf-overview-tbody" class="mono"></tbody>
+          </table>
+        </div>
+        <div class="controls">
+          <div id="etf-switcher" style="display:flex; gap:6px; flex-wrap:wrap"></div>
+          <div id="etf-detail-meta" class="sub"></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>排名 (变化)</th><th>状态</th><th>成分股</th><th>名称</th>
+                <th>最新权重</th><th>快照变动 (bps)</th><th>20日价格漂移</th>
+                <th>今日涨跌</th><th>20日涨跌</th><th>20日收益贡献</th><th>🏛️ 顶级基金 13F 动向</th>
+              </tr>
+            </thead>
+            <tbody id="etf-detail-tbody" class="mono"></tbody>
           </table>
         </div>
       </div>
@@ -1182,7 +1296,7 @@ def build_dashboard_report(
       renderRows();
     }}
 
-    // Render Signals & Holdings Tab
+    // Render Signals, 13F Institutional Funds & Popular ETF Holdings Tab
     function renderSignalsTab() {{
       const keys = Object.keys(DATA.signals || {{}});
       const sw = document.getElementById("sig-switcher");
@@ -1190,42 +1304,257 @@ def build_dashboard_report(
 
       function show(key) {{
         sw.querySelectorAll(".btn").forEach(b => b.classList.toggle("active", b.dataset.sig === key));
-        const actions = (DATA.signals[key] || {{}}).actions || [];
+        const sigObj = DATA.signals[key] || {{}};
+        const actions = sigObj.actions || [];
         const activeTarget = actions.filter(a => a.target_weight > 0.0001).sort((a, b) => b.target_weight - a.target_weight);
         const eq = DATA.state.total_equity || 1000000;
+
+        const kpis = [
+          {{ t: "账户总权益", v: `${{Math.round(eq).toLocaleString()}} ${{DATA.base_currency}}`, s: `状态日期: ${{DATA.state.as_of_date || "N/A"}}` }},
+          {{ t: "风险资产 / 现金替代", v: `${{((sigObj.gross_risk_weight ?? 0) * 100).toFixed(1)}}% / ${{((sigObj.cash_weight ?? 0) * 100).toFixed(1)}}%`, s: `宏观风控缩放系数: ${{(sigObj.macro_scale ?? 1.0).toFixed(2)}}x` }},
+          {{ t: "本次调仓指令统计", v: `买 ${{sigObj.buy_count ?? 0}} · 卖 ${{sigObj.sell_count ?? 0}} · 持 ${{sigObj.hold_count ?? 0}}`, s: `预估单边换手率: ${{((sigObj.est_turnover ?? 0) * 100).toFixed(1)}}%` }},
+          {{ t: "重仓标的数 (>0%)", v: `${{activeTarget.length}} 只`, s: activeTarget.length ? `第一大仓位: ${{activeTarget[0].symbol}} (${{(activeTarget[0].target_weight * 100).toFixed(1)}}%)` : "空仓" }},
+        ];
+        document.getElementById("signal-kpis").innerHTML = kpis.map(c =>
+          `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:18px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+        ).join("");
 
         document.getElementById("alloc-bar").innerHTML = activeTarget.map((a, i) =>
           `<div style="width:${{(a.target_weight * 100).toFixed(2)}}%; background:${{PALETTE[i % PALETTE.length]}};" title="${{a.symbol}} ${{(a.target_weight*100).toFixed(2)}}%"></div>`
         ).join("");
 
-        document.getElementById("alloc-cards").innerHTML = activeTarget.map((a, i) => `
-          <div class="alloc-item">
+        document.getElementById("alloc-cards").innerHTML = activeTarget.map((a, i) => {{
+          const dStr = a.delta_weight ? ` · 变动 ${{a.delta_weight > 0 ? "+" : ""}}${{(a.delta_weight * 100).toFixed(1)}}%` : "";
+          return `<div class="alloc-item">
             <div style="display:flex;justify-content:space-between;font-weight:600">
               <span class="mono"><span style="color:${{PALETTE[i % PALETTE.length]}}">●</span> ${{a.symbol}}</span>
               <span class="mono">${{(a.target_weight * 100).toFixed(2)}}%</span>
             </div>
-            <div class="sub">${{a.name}} (${{a.market}})</div>
+            <div class="sub">${{a.name}} (${{a.market}})${{dStr}}</div>
             <div class="mono sub">${{Math.round(a.target_weight * eq).toLocaleString()}} ${{DATA.base_currency}}</div>
-          </div>`).join("");
+          </div>`;
+        }}).join("");
 
         document.getElementById("signal-tbody").innerHTML = actions.map(a => {{
           const actCls = a.action === "BUY" ? "bull" : (a.action === "SELL" ? "bear" : "neutral");
-          const px = a.latest_price_local ? `${{a.latest_price_local.toFixed(3)}} (${{a.latest_date || ""}})` : "N/A";
+          const px = a.latest_price_local ? `${{a.latest_price_local.toFixed(3)}}` : "N/A";
+          const baseW = a.base_target_weight != null ? `${{(a.base_target_weight * 100).toFixed(1)}}%` : "—";
+          const sharesStr = a.est_shares != null ? `${{a.est_shares >= 0 ? "+" : ""}}${{Number(a.est_shares).toLocaleString()}}` : "—";
+          const momStr = `${{a.ret_20d != null ? fmtPct(a.ret_20d) : "N/A"}} / ${{a.ret_60d != null ? fmtPct(a.ret_60d) : "N/A"}}`;
+          const volStr = a.ann_vol_60d != null ? `${{(a.ann_vol_60d * 100).toFixed(1)}}%` : "—";
           return `<tr>
             <td><span class="pill ${{actCls}}">${{a.action}}</span></td>
             <td><b>${{a.symbol}}</b></td>
             <td style="font-family:sans-serif">${{a.name}}</td>
             <td style="text-align:center">${{a.market}}</td>
             <td>${{(a.current_weight * 100).toFixed(1)}}%</td>
+            <td style="color:var(--muted)">${{baseW}}</td>
             <td><b>${{(a.target_weight * 100).toFixed(1)}}%</b></td>
             <td>${{fmtPct(a.delta_weight)}}</td>
             <td>${{a.est_amount_base >= 0 ? "+" : ""}}${{Math.round(a.est_amount_base).toLocaleString()}}</td>
+            <td>${{sharesStr}}</td>
+            <td>${{momStr}}</td>
+            <td>${{volStr}}</td>
             <td>${{px}}</td>
+            <td style="font-family:sans-serif;text-align:left;white-space:normal;min-width:170px;color:var(--muted)">${{a.rationale || "—"}}</td>
           </tr>`;
         }}).join("");
       }}
       sw.querySelectorAll(".btn").forEach(b => b.addEventListener("click", () => show(b.dataset.sig)));
       if (keys.length) show(keys[0]);
+
+      // Multi-strategy comparison matrix
+      const matTbl = document.getElementById("strategy-matrix-table");
+      if (keys.length) {{
+        const symMeta = {{}};
+        keys.forEach(k => {{
+          ((DATA.signals[k] || {{}}).actions || []).forEach(a => {{
+            if (!symMeta[a.symbol]) symMeta[a.symbol] = {{ name: a.name, market: a.market, weights: {{}} }};
+            symMeta[a.symbol].weights[k] = a.target_weight;
+          }});
+        }});
+        const symList = Object.keys(symMeta).filter(s => keys.some(k => (symMeta[s].weights[k] || 0) > 0.001));
+        symList.sort((a, b) => (symMeta[b].weights[keys[0]] || 0) - (symMeta[a].weights[keys[0]] || 0));
+        matTbl.innerHTML = `
+          <thead><tr><th>Symbol</th><th>名称</th><th>市场</th>${{keys.map(k => `<th>${{k}}</th>`).join("")}}</tr></thead>
+          <tbody>
+            ${{symList.map(s => `<tr>
+              <td><b>${{s}}</b></td>
+              <td style="font-family:sans-serif">${{symMeta[s].name}}</td>
+              <td style="text-align:center">${{symMeta[s].market}}</td>
+              ${{keys.map(k => {{
+                const w = symMeta[s].weights[k] || 0;
+                const bg = w > 0.001 ? `rgba(37,99,235,${{Math.min(0.28, w * 0.7).toFixed(2)}})` : "transparent";
+                return `<td style="background:${{bg}};font-weight:${{w > 0.001 ? 600 : 400}}">${{w > 0.001 ? (w * 100).toFixed(1) + "%" : "—"}}</td>`;
+              }}).join("")}}
+            </tr>`).join("")}}
+          </tbody>`;
+      }}
+
+      // Render 13F Superinvestor Funds & Consensus
+      const hm = DATA.holdings_monitor || {{}};
+      const cBuys = hm.consensus_buys || [];
+      const cSells = hm.consensus_sells || [];
+      const renderConsensus = (title, cls, list) => `
+        <div class="alloc-item">
+          <div style="font-weight:600;margin-bottom:8px" class="${{cls}}">${{title}}</div>
+          ${{list.length ? list.slice(0, 6).map(c => `
+            <div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px">
+              <div style="display:flex;justify-content:space-between;gap:8px">
+                <span><b class="mono">${{c.symbol}}</b> <span class="sub">${{c.issuer_name}}</span></span>
+                <span class="mono ${{cls}}"><b>${{c.direction === "BUY_CONSENSUS" ? c.buy_funds + "家买入" : c.sell_funds + "家减持"}}</b> · ${{c.net_delta_value_m >= 0 ? "+" : ""}}$${{c.net_delta_value_m.toLocaleString()}}M</span>
+              </div>
+              <div class="sub" style="font-size:11.5px;margin-top:2px">${{(c.fund_details || []).join(" · ")}}</div>
+            </div>`).join("") : '<div class="sub">暂无数据（运行 uv run quant holdings --sync 拉取官方 SEC 13F）</div>'}}
+        </div>`;
+      document.getElementById("consensus-grid").innerHTML =
+        renderConsensus("📈 多家顶级机构共同新建 / 加仓共识", "pos", cBuys) +
+        renderConsensus("📉 多家顶级机构共同减仓 / 清仓共识", "neg", cSells);
+
+      const funds = hm.funds || [];
+      let activeFundId = funds.length ? funds[0].fund_id : "";
+      let activeFundMode = "MOVES";
+
+      function renderFundDetail() {{
+        const f = funds.find(x => x.fund_id === activeFundId);
+        document.querySelectorAll("#fund-switcher .btn").forEach(b => b.classList.toggle("active", b.dataset.fid === activeFundId));
+        document.querySelectorAll("#fund-filter-btns .btn").forEach(b => b.classList.toggle("active", b.dataset.fmode === activeFundMode));
+        document.querySelectorAll("#fund-overview-tbody tr").forEach(tr => tr.classList.toggle("highlight-row", tr.dataset.fid === activeFundId));
+        if (!f || !f.holdings || !f.holdings.length) {{
+          document.getElementById("fund-detail-meta").textContent = "暂无该基金 13F 持仓数据，请运行 uv run quant holdings --sync。";
+          document.getElementById("fund-detail-tbody").innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted)">暂无数据</td></tr>`;
+          return;
+        }}
+        document.getElementById("fund-detail-meta").innerHTML =
+          `<b>${{f.fund_name}}</b> · 报告期 <b>${{f.report_date}}</b>（对比上期 ${{f.prior_report_date || "N/A"}} · 披露日 ${{f.filing_date || "N/A"}}） · 13F 总市值 <b>$${{f.total_value_m.toLocaleString()}}M</b> · 风格: ${{f.style}}`;
+
+        let rows = [...f.holdings];
+        if (activeFundMode === "MOVES") {{
+          rows = rows.filter(h => h.action !== "HOLD").sort((a, b) => Math.abs(b.delta_weight) - Math.abs(a.delta_weight));
+        }} else if (activeFundMode === "BUY") {{
+          rows = rows.filter(h => h.action === "NEW" || h.action === "ADD").sort((a, b) => b.delta_weight - a.delta_weight);
+        }} else if (activeFundMode === "SELL") {{
+          rows = rows.filter(h => h.action === "TRIM" || h.action === "EXIT").sort((a, b) => a.delta_weight - b.delta_weight);
+        }} else {{
+          rows.sort((a, b) => b.curr_weight - a.curr_weight);
+        }}
+
+        const badgeFor = act => {{
+          if (act === "NEW") return '<span class="pill bull">🆕 新建仓</span>';
+          if (act === "ADD") return '<span class="pill bull">📈 加仓</span>';
+          if (act === "TRIM") return '<span class="pill bear">📉 减仓</span>';
+          if (act === "EXIT") return '<span class="pill bear">🚪 清仓</span>';
+          return '<span class="pill neutral">⏸ 持平</span>';
+        }};
+
+        document.getElementById("fund-detail-tbody").innerHTML = rows.length ? rows.map(h => `<tr>
+          <td>${{badgeFor(h.action)}}</td>
+          <td><b>${{h.ticker || h.cusip}}</b></td>
+          <td style="font-family:sans-serif">${{h.issuer_name}}</td>
+          <td style="text-align:center">${{h.put_call ? `<span class="badge">${{h.put_call}}</span>` : "正股"}}</td>
+          <td><b>${{(h.curr_weight * 100).toFixed(2)}}%</b></td>
+          <td style="color:var(--muted)">${{(h.prev_weight * 100).toFixed(2)}}%</td>
+          <td>${{fmtPct(h.delta_weight)}}</td>
+          <td>${{h.action === "NEW" ? '<span class="pos">NEW</span>' : (h.share_change_pct != null ? fmtPct(h.share_change_pct) : "—")}}</td>
+          <td>$${{h.curr_value_m.toLocaleString()}}M</td>
+          <td class="${{h.delta_value_m > 0 ? 'pos' : (h.delta_value_m < 0 ? 'neg' : '')}}">${{h.delta_value_m >= 0 ? '+' : ''}}$${{h.delta_value_m.toLocaleString()}}M</td>
+        </tr>`).join("") : `<tr><td colspan="10" style="text-align:center;color:var(--muted)">当前筛选条件下无变动记录</td></tr>`;
+      }}
+
+      document.getElementById("fund-overview-tbody").innerHTML = funds.length ? funds.map(f => `
+        <tr data-fid="${{f.fund_id}}" style="cursor:pointer">
+          <td><b>${{f.fund_name}}</b></td>
+          <td class="sub">${{f.style}}</td>
+          <td class="mono">${{f.report_date || "N/A"}} <span class="sub">vs ${{f.prior_report_date || "—"}}</span></td>
+          <td class="mono"><b>$${{f.total_value_m.toLocaleString()}}M</b></td>
+          <td class="mono">${{f.qoq_value_change_pct != null ? fmtPct(f.qoq_value_change_pct) : "—"}}</td>
+          <td class="mono">${{f.positions_count}}只 / ${{(f.top10_weight * 100).toFixed(1)}}%</td>
+          <td class="mono"><span class="pos">+${{f.new_count}}新 / +${{f.add_count}}加</span> · <span class="neg">-${{f.trim_count}}减 / -${{f.exit_count}}清</span></td>
+          <td style="font-size:12px;text-align:left;white-space:normal;min-width:220px">${{(f.highlights || []).join(" ｜ ") || "—"}}</td>
+        </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无 13F 机构持仓数据</td></tr>`;
+
+      document.getElementById("fund-switcher").innerHTML = funds.map(f =>
+        `<button class="btn" data-fid="${{f.fund_id}}">${{f.fund_name.split("·")[0].trim()}}</button>`
+      ).join("");
+      document.querySelectorAll("#fund-switcher .btn, #fund-overview-tbody tr[data-fid]").forEach(el => {{
+        el.addEventListener("click", () => {{ activeFundId = el.dataset.fid; renderFundDetail(); }});
+      }});
+      document.querySelectorAll("#fund-filter-btns .btn").forEach(b => {{
+        b.addEventListener("click", () => {{ activeFundMode = b.dataset.fmode; renderFundDetail(); }});
+      }});
+      renderFundDetail();
+
+      // Render Popular ETF Holdings & Changes
+      const etfs = hm.etfs || [];
+      let activeEtfSym = etfs.length ? etfs[0].symbol : "";
+
+      function renderEtfDetail() {{
+        const e = etfs.find(x => x.symbol === activeEtfSym);
+        document.querySelectorAll("#etf-switcher .btn").forEach(b => b.classList.toggle("active", b.dataset.esym === activeEtfSym));
+        document.querySelectorAll("#etf-overview-tbody tr").forEach(tr => tr.classList.toggle("highlight-row", tr.dataset.esym === activeEtfSym));
+        if (!e || !e.holdings || !e.holdings.length) {{
+          document.getElementById("etf-detail-meta").textContent = "暂无该 ETF 持仓快照，请运行 uv run quant holdings --sync。";
+          document.getElementById("etf-detail-tbody").innerHTML = `<tr><td colspan="11" style="text-align:center;color:var(--muted)">暂无数据</td></tr>`;
+          return;
+        }}
+        document.getElementById("etf-detail-meta").innerHTML =
+          `<b>${{e.symbol}} ${{e.name}}</b> · 快照日期 <b>${{e.snapshot_date}}</b>${{e.prior_snapshot_date ? `（对比 ${{e.prior_snapshot_date}}）` : "（首期基准快照）"}} · Top10 集中度 <b>${{(e.top10_weight * 100).toFixed(1)}}%</b>`;
+
+        const statusBadge = st => {{
+          if (st === "NEW") return '<span class="pill bull">🆕 新进</span>';
+          if (st === "UP") return '<span class="pill bull">▲ 权重升</span>';
+          if (st === "DOWN") return '<span class="pill bear">▼ 权重降</span>';
+          if (st === "EXIT") return '<span class="pill bear">🚪 调出</span>';
+          if (st === "STEADY") return '<span class="pill neutral">持平</span>';
+          return '<span class="pill neutral">基准</span>';
+        }};
+
+        document.getElementById("etf-detail-tbody").innerHTML = e.holdings.map(h => {{
+          const rkMove = h.rank_change != null && h.rank_change !== 0
+            ? ` <span class="${{h.rank_change > 0 ? 'pos' : 'neg'}}">(${{h.rank_change > 0 ? '↑' + h.rank_change : '↓' + Math.abs(h.rank_change)}})</span>`
+            : "";
+          const bpsFmt = v => v == null ? "—" : `<span class="${{v > 0 ? 'pos' : (v < 0 ? 'neg' : '')}}">${{v >= 0 ? '+' : ''}}${{v.toFixed(1)}} bps</span>`;
+          const fTags = (h.fund_signals || []).length
+            ? h.fund_signals.map(t => `<span class="badge" style="margin-right:4px">${{t}}</span>`).join("")
+            : '<span class="sub">—</span>';
+          return `<tr>
+            <td style="text-align:center">${{h.rank === 99 ? "OUT" : "#" + h.rank}}${{rkMove}}</td>
+            <td style="text-align:center">${{statusBadge(h.status)}}</td>
+            <td><b>${{h.holding_symbol}}</b></td>
+            <td style="font-family:sans-serif">${{h.holding_name}}</td>
+            <td><b>${{(h.weight * 100).toFixed(2)}}%</b></td>
+            <td>${{bpsFmt(h.delta_weight_bps)}}</td>
+            <td>${{bpsFmt(h.implied_drift_bps)}}</td>
+            <td>${{h.ret_1d != null ? fmtPct(h.ret_1d) : "—"}}</td>
+            <td>${{h.ret_20d != null ? fmtPct(h.ret_20d) : "—"}}</td>
+            <td>${{bpsFmt(h.contrib_20d_bps)}}</td>
+            <td style="font-family:sans-serif;text-align:left;white-space:normal;min-width:160px">${{fTags}}</td>
+          </tr>`;
+        }}).join("");
+      }}
+
+      document.getElementById("etf-overview-tbody").innerHTML = etfs.length ? etfs.map(e => `
+        <tr data-esym="${{e.symbol}}" style="cursor:pointer">
+          <td><b>${{e.symbol}}</b></td>
+          <td style="font-family:sans-serif">${{e.name}}</td>
+          <td style="font-family:sans-serif;color:var(--muted)">${{e.category}}</td>
+          <td>${{e.last_close != null ? e.last_close.toFixed(2) : "—"}}</td>
+          <td>${{e.ret_1d != null ? fmtPct(e.ret_1d) : "—"}}</td>
+          <td>${{e.ret_5d != null ? fmtPct(e.ret_5d) : "—"}}</td>
+          <td>${{e.ret_20d != null ? fmtPct(e.ret_20d) : "—"}}</td>
+          <td>${{e.vol_ratio_20d != null ? e.vol_ratio_20d.toFixed(2) + "x" : "—"}}</td>
+          <td><b>${{(e.top10_weight * 100).toFixed(1)}}%</b></td>
+          <td style="font-family:sans-serif;font-size:12px">${{(e.top_sectors || []).join(" · ") || "—"}}</td>
+          <td style="font-family:sans-serif;font-size:12px;text-align:left;white-space:normal;min-width:200px">${{e.change_summary || "—"}}</td>
+        </tr>`).join("") : `<tr><td colspan="11" style="text-align:center;color:var(--muted)">暂无热门 ETF 持仓数据</td></tr>`;
+
+      document.getElementById("etf-switcher").innerHTML = etfs.map(e =>
+        `<button class="btn" data-esym="${{e.symbol}}">${{e.symbol}}</button>`
+      ).join("");
+      document.querySelectorAll("#etf-switcher .btn, #etf-overview-tbody tr[data-esym]").forEach(el => {{
+        el.addEventListener("click", () => {{ activeEtfSym = el.dataset.esym; renderEtfDetail(); }});
+      }});
+      renderEtfDetail();
     }}
 
     // Render Factors & Conditional Stats Tab

@@ -1,0 +1,114 @@
+# Institutional 13F Superinvestors (SEC EDGAR official filings, zero API key)
+# and Popular US / China / HK ETF Holdings Tracking
+
+sec_user_agent: "QuantMVP/1.0 (quant-research@example.com)"
+
+funds:
+  - fund_id: "berkshire"
+    name: "巴菲特 · 伯克希尔 (Berkshire)"
+    manager: "Warren Buffett / Greg Abel"
+    cik: "0001067983"
+    style: "价值投资 · 保险护城河"
+
+  - fund_id: "bridgewater"
+    name: "达利欧 · 桥水基金 (Bridgewater)"
+    manager: "Bridgewater Associates"
+    cik: "0001350694"
+    style: "全天候宏观对冲"
+
+  - fund_id: "ark"
+    name: "木头姐 · ARK Invest"
+    manager: "Cathie Wood"
+    cik: "0001697748"
+    style: "颠覆式创新 · AI 成长"
+
+  - fund_id: "hhlr"
+    name: "高瓴资本 · HHLR Advisors"
+    manager: "张磊 / HHLR"
+    cik: "0001762304"
+    style: "中概科技 · 消费医药"
+
+  - fund_id: "himalaya"
+    name: "李录 · 喜马拉雅资本 (Himalaya)"
+    manager: "Li Lu"
+    cik: "0001709323"
+    style: "长期集中价值"
+
+  - fund_id: "appaloosa"
+    name: "大卫·泰珀 · Appaloosa LP"
+    manager: "David Tepper"
+    cik: "0001656456"
+    style: "逆向宏观 · 中概 + AI"
+
+  - fund_id: "coatue"
+    name: "菲利普·拉丰 · 科图科技 (Coatue)"
+    manager: "Philippe Laffont"
+    cik: "0001135730"
+    style: "AI 算力 · 科技龙头"
+
+  - fund_id: "duquesne"
+    name: "德鲁肯米勒 · Duquesne"
+    manager: "Stanley Druckenmiller"
+    cik: "0001536411"
+    style: "宏观趋势 · 灵活调仓"
+
+etfs:
+  - symbol: "SPY"
+    provider_symbol: "SPY"
+    name: "SPDR 标普 500 ETF"
+    market: "US"
+    category: "美股宽基"
+
+  - symbol: "QQQ"
+    provider_symbol: "QQQ"
+    name: "Invesco 纳斯达克 100 ETF"
+    market: "US"
+    category: "美股科技宽基"
+
+  - symbol: "SMH"
+    provider_symbol: "SMH"
+    name: "VanEck 半导体 ETF"
+    market: "US"
+    category: "半导体"
+
+  - symbol: "SOXX"
+    provider_symbol: "SOXX"
+    name: "iShares 费城半导体 ETF"
+    market: "US"
+    category: "半导体"
+
+  - symbol: "ARKK"
+    provider_symbol: "ARKK"
+    name: "ARK 颠覆创新 ETF"
+    market: "US"
+    category: "主动创新成长"
+
+  - symbol: "XLK"
+    provider_symbol: "XLK"
+    name: "美国科技板块 ETF"
+    market: "US"
+    category: "科技行业"
+
+  - symbol: "KWEB"
+    provider_symbol: "KWEB"
+    name: "KraneShares 中概互联网 ETF"
+    market: "US"
+    category: "中概互联"
+
+  - symbol: "FXI"
+    provider_symbol: "FXI"
+    name: "iShares 中国大盘 ETF"
+    market: "US"
+    category: "中国大盘"
+
+  - symbol: "2800.HK"
+    provider_symbol: "2800.HK"
+    name: "盈富基金 (恒生指数 ETF)"
+    market: "HK"
+    category: "港股宽基"
+
+  - symbol: "3033.HK"
+    provider_symbol: "3033.HK"
+    name: "南方恒生科技 ETF"
+    market: "HK"
+    category: "恒生科技"

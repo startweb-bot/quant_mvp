@@ -107,6 +107,9 @@ def test_build_dashboard_report_generates_complete_html(
     assert "tab-macro" in content
     assert "fomc-banner" in content
     assert "tab-signals" in content
+    assert "inst-13f-section" in content
+    assert "popular-etf-section" in content
+    assert "strategy-matrix-table" in content
     assert "tab-factors" in content
     assert "tab-archives" in content
     assert "us-hk-gain-watch" in content

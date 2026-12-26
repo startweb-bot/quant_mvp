@@ -8,6 +8,7 @@ import pandas as pd
 
 from quant_mvp.config import (
     FxPairConfig,
+    InstitutionalConfig,
     InstrumentConfig,
     MacroCalendarConfig,
     UniverseConfig,
@@ -15,7 +16,12 @@ from quant_mvp.config import (
     project_root,
 )
 from quant_mvp.data.models import BAR_COLUMNS, FX_COLUMNS, MarketPanel
+from quant_mvp.data.providers.etf_holdings_provider import (
+    ETF_HOLDINGS_COLUMNS,
+    EtfHoldingsProvider,
+)
 from quant_mvp.data.providers.fred_provider import MACRO_COLUMNS, FredMacroProvider
+from quant_mvp.data.providers.sec_13f_provider import FUND_13F_COLUMNS, Sec13FProvider
 
 
 def _safe_filename(symbol: str) -> str:
@@ -31,11 +37,15 @@ class DuckDBStore:
         self.fx_dir = self.data_dir / "parquet" / "fx"
         self.watchlist_dir = self.data_dir / "parquet" / "watchlist"
         self.macro_dir = self.data_dir / "parquet" / "macro"
+        self.fund_13f_dir = self.data_dir / "parquet" / "fund_13f"
+        self.etf_holdings_dir = self.data_dir / "parquet" / "etf_holdings"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
         self.watchlist_dir.mkdir(parents=True, exist_ok=True)
         self.macro_dir.mkdir(parents=True, exist_ok=True)
+        self.fund_13f_dir.mkdir(parents=True, exist_ok=True)
+        self.etf_holdings_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -47,6 +57,107 @@ class DuckDBStore:
 
     def macro_path(self, series_id: str) -> Path:
         return self.macro_dir / f"{_safe_filename(series_id)}.parquet"
+
+    def fund_13f_path(self, fund_id: str) -> Path:
+        return self.fund_13f_dir / f"{_safe_filename(fund_id)}.parquet"
+
+    def etf_holdings_path(self, etf_symbol: str) -> Path:
+        return self.etf_holdings_dir / f"{_safe_filename(etf_symbol)}.parquet"
+
+    def upsert_fund_13f(self, fund_id: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.fund_13f_path(fund_id)
+        incoming = df[FUND_13F_COLUMNS].copy()
+        incoming["report_date"] = pd.to_datetime(incoming["report_date"])
+        incoming["filing_date"] = pd.to_datetime(incoming["filing_date"])
+
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["report_date"] = pd.to_datetime(existing["report_date"])
+            existing["filing_date"] = pd.to_datetime(existing["filing_date"])
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+
+        merged = (
+            merged.sort_values(["report_date", "filing_date", "value_usd"])
+            .drop_duplicates(subset=["fund_id", "report_date", "cusip", "put_call"], keep="last")
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_fund_13f(self, fund_ids: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.fund_13f_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=FUND_13F_COLUMNS)
+        f_glob = str(self.fund_13f_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if fund_ids:
+            placeholders = ", ".join(["?"] * len(fund_ids))
+            clauses.append(f"fund_id IN ({placeholders})")
+            params.extend(fund_ids)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT * FROM read_parquet('{f_glob}'){where_sql} "
+            "ORDER BY fund_id, report_date DESC, value_usd DESC"
+        )
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["report_date"] = pd.to_datetime(df["report_date"])
+            df["filing_date"] = pd.to_datetime(df["filing_date"])
+        return df
+
+    def upsert_etf_holdings(self, etf_symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.etf_holdings_path(etf_symbol)
+        incoming = df[ETF_HOLDINGS_COLUMNS].copy()
+        incoming["snapshot_date"] = pd.to_datetime(incoming["snapshot_date"])
+
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["snapshot_date"] = pd.to_datetime(existing["snapshot_date"])
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+
+        merged = (
+            merged.sort_values(["snapshot_date", "rank"])
+            .drop_duplicates(subset=["etf_symbol", "snapshot_date", "holding_symbol"], keep="last")
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_etf_holdings(self, etf_symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.etf_holdings_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=ETF_HOLDINGS_COLUMNS)
+        e_glob = str(self.etf_holdings_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if etf_symbols:
+            placeholders = ", ".join(["?"] * len(etf_symbols))
+            clauses.append(f"etf_symbol IN ({placeholders})")
+            params.extend(etf_symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT * FROM read_parquet('{e_glob}'){where_sql} "
+            "ORDER BY etf_symbol, snapshot_date DESC, rank ASC"
+        )
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["snapshot_date"] = pd.to_datetime(df["snapshot_date"])
+        return df
 
     def upsert_macro_series(self, series_id: str, df: pd.DataFrame) -> int:
         if df.empty:
@@ -248,6 +359,8 @@ class DuckDBStore:
         fx_files = list(self.fx_dir.glob("*.parquet"))
         watch_files = list(self.watchlist_dir.glob("*/*.parquet"))
         macro_files = list(self.macro_dir.glob("*.parquet"))
+        fund_13f_files = list(self.fund_13f_dir.glob("*.parquet"))
+        etf_hold_files = list(self.etf_holdings_dir.glob("*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -268,6 +381,16 @@ class DuckDBStore:
                 m_glob = str(self.macro_dir / "*.parquet").replace("'", "''")
                 conn.execute(
                     f"CREATE OR REPLACE VIEW v_macro AS SELECT * FROM read_parquet('{m_glob}')"
+                )
+            if fund_13f_files:
+                f_glob = str(self.fund_13f_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_fund_13f AS SELECT * FROM read_parquet('{f_glob}')"
+                )
+            if etf_hold_files:
+                e_glob = str(self.etf_holdings_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_etf_holdings AS SELECT * FROM read_parquet('{e_glob}')"
                 )
 
     def read_all_bars(
@@ -556,6 +679,51 @@ def sync_watchlist(
             results[item.symbol] = f"ok ({len(df)} fetched, {total} total)"
         except Exception as exc:  # noqa: BLE001
             results[item.symbol] = f"ERROR: {exc}"
+
+    store.refresh_views()
+    return results
+
+
+def sync_institutional_holdings(
+    store: DuckDBStore,
+    inst_cfg: InstitutionalConfig,
+    num_quarters: int = 2,
+    sync_13f: bool = True,
+    sync_etfs: bool = True,
+    sec_provider: Sec13FProvider | None = None,
+    etf_provider: EtfHoldingsProvider | None = None,
+) -> dict[str, str]:
+    """Sync SEC 13F institutional filings and popular ETF holdings snapshots into DuckDB."""
+    results: dict[str, str] = {}
+
+    if sync_13f:
+        sec = sec_provider or Sec13FProvider(user_agent=inst_cfg.sec_user_agent)
+        for fund in inst_cfg.funds:
+            try:
+                df = sec.fetch_recent_filings(
+                    fund_id=fund.fund_id,
+                    fund_name=fund.name,
+                    cik=fund.cik,
+                    num_quarters=num_quarters,
+                )
+                total = store.upsert_fund_13f(fund.fund_id, df)
+                n_q = int(df["report_date"].nunique()) if not df.empty else 0
+                results[f"13F:{fund.fund_id}"] = f"ok ({n_q}q, {len(df)} rows, {total} total)"
+            except Exception as exc:  # noqa: BLE001
+                results[f"13F:{fund.fund_id}"] = f"ERROR: {exc}"
+
+    if sync_etfs:
+        etf_prov = etf_provider or EtfHoldingsProvider()
+        for etf in inst_cfg.etfs:
+            try:
+                df = etf_prov.fetch_snapshot(
+                    etf_symbol=etf.symbol,
+                    provider_symbol=etf.provider_symbol,
+                )
+                total = store.upsert_etf_holdings(etf.symbol, df)
+                results[f"ETF:{etf.symbol}"] = f"ok ({len(df)} holdings, {total} total)"
+            except Exception as exc:  # noqa: BLE001
+                results[f"ETF:{etf.symbol}"] = f"ERROR: {exc}"
 
     store.refresh_views()
     return results

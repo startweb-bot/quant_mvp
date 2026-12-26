@@ -29,6 +29,9 @@ uv run quant watch --sync --session all --dry-run
 # 6b. Sync & view Fed FOMC, US inflation (CPI/PCE), labor/GDP (NFP/UNRATE/Claims), 10Y/2Y yields, DXY, and VIX term structure
 uv run quant macro --sync --dry-run
 
+# 6c. Sync & view top 13F institutional fund holdings changes (SEC EDGAR) & popular US/HK ETF holdings diffs
+uv run quant holdings --sync --dry-run
+
 # 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
 uv run quant compare --start 2016-01-01 --macro
 

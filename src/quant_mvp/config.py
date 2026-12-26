@@ -119,6 +119,34 @@ class MacroCalendarConfig(BaseModel):
     fred_series: list[FredSeriesConfig] = Field(default_factory=list)
 
 
+class Fund13FConfig(BaseModel):
+    fund_id: str
+    name: str
+    manager: str = ""
+    cik: str
+    style: str = ""
+
+
+class TrackedEtfConfig(BaseModel):
+    symbol: str
+    provider_symbol: str
+    name: str
+    market: Literal["US", "HK", "CN"] = "US"
+    category: str = ""
+
+
+class InstitutionalConfig(BaseModel):
+    sec_user_agent: str = "QuantMVP/1.0 (quant-research@example.com)"
+    funds: list[Fund13FConfig] = Field(default_factory=list)
+    etfs: list[TrackedEtfConfig] = Field(default_factory=list)
+
+    def fund_by_id(self) -> dict[str, Fund13FConfig]:
+        return {f.fund_id: f for f in self.funds}
+
+    def etf_by_symbol(self) -> dict[str, TrackedEtfConfig]:
+        return {e.symbol: e for e in self.etfs}
+
+
 class WatchAlertConfig(BaseModel):
     index_move_pct: float = 0.02
     etf_move_pct: float = 0.03
@@ -286,3 +314,10 @@ def load_macro_calendar(path: Path | None = None) -> MacroCalendarConfig:
     with cfg_path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     return MacroCalendarConfig.model_validate(raw)
+
+
+def load_institutional(path: Path | None = None) -> InstitutionalConfig:
+    cfg_path = path or (project_root() / "config" / "institutional.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return InstitutionalConfig.model_validate(raw)
