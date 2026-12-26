@@ -7,6 +7,7 @@ import duckdb
 import pandas as pd
 
 from quant_mvp.config import (
+    EarningsCalendarConfig,
     FxPairConfig,
     InstitutionalConfig,
     InstrumentConfig,
@@ -16,6 +17,10 @@ from quant_mvp.config import (
     project_root,
 )
 from quant_mvp.data.models import BAR_COLUMNS, FX_COLUMNS, MarketPanel
+from quant_mvp.data.providers.earnings_provider import (
+    EARNINGS_COLUMNS,
+    EarningsCalendarProvider,
+)
 from quant_mvp.data.providers.etf_holdings_provider import (
     ETF_HOLDINGS_COLUMNS,
     EtfHoldingsProvider,
@@ -39,6 +44,7 @@ class DuckDBStore:
         self.macro_dir = self.data_dir / "parquet" / "macro"
         self.fund_13f_dir = self.data_dir / "parquet" / "fund_13f"
         self.etf_holdings_dir = self.data_dir / "parquet" / "etf_holdings"
+        self.earnings_dir = self.data_dir / "parquet" / "earnings"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
@@ -46,6 +52,7 @@ class DuckDBStore:
         self.macro_dir.mkdir(parents=True, exist_ok=True)
         self.fund_13f_dir.mkdir(parents=True, exist_ok=True)
         self.etf_holdings_dir.mkdir(parents=True, exist_ok=True)
+        self.earnings_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -63,6 +70,56 @@ class DuckDBStore:
 
     def etf_holdings_path(self, etf_symbol: str) -> Path:
         return self.etf_holdings_dir / f"{_safe_filename(etf_symbol)}.parquet"
+
+    def earnings_path(self, symbol: str) -> Path:
+        return self.earnings_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def upsert_earnings(self, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.earnings_path(symbol)
+        incoming = df[EARNINGS_COLUMNS].copy()
+        incoming["earnings_date"] = pd.to_datetime(incoming["earnings_date"])
+        incoming["updated_at"] = pd.to_datetime(incoming["updated_at"], utc=True)
+
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["earnings_date"] = pd.to_datetime(existing["earnings_date"])
+            existing["updated_at"] = pd.to_datetime(existing["updated_at"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+
+        merged = (
+            merged.sort_values(["earnings_date", "updated_at"])
+            .drop_duplicates(subset=["symbol", "earnings_date"], keep="last")
+            .sort_values("earnings_date", ascending=False)
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_earnings(self, symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.earnings_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=EARNINGS_COLUMNS)
+        er_glob = str(self.earnings_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{er_glob}'){where_sql} ORDER BY symbol, earnings_date DESC"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["earnings_date"] = pd.to_datetime(df["earnings_date"])
+            df["updated_at"] = pd.to_datetime(df["updated_at"], utc=True)
+        return df
 
     def upsert_fund_13f(self, fund_id: str, df: pd.DataFrame) -> int:
         if df.empty:
@@ -361,6 +418,7 @@ class DuckDBStore:
         macro_files = list(self.macro_dir.glob("*.parquet"))
         fund_13f_files = list(self.fund_13f_dir.glob("*.parquet"))
         etf_hold_files = list(self.etf_holdings_dir.glob("*.parquet"))
+        earnings_files = list(self.earnings_dir.glob("*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -391,6 +449,11 @@ class DuckDBStore:
                 e_glob = str(self.etf_holdings_dir / "*.parquet").replace("'", "''")
                 conn.execute(
                     f"CREATE OR REPLACE VIEW v_etf_holdings AS SELECT * FROM read_parquet('{e_glob}')"
+                )
+            if earnings_files:
+                er_glob = str(self.earnings_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_earnings AS SELECT * FROM read_parquet('{er_glob}')"
                 )
 
     def read_all_bars(
@@ -725,6 +788,28 @@ def sync_institutional_holdings(
             except Exception as exc:  # noqa: BLE001
                 results[f"ETF:{etf.symbol}"] = f"ERROR: {exc}"
 
+    store.refresh_views()
+    return results
+
+
+def sync_earnings_calendar(
+    store: DuckDBStore,
+    earnings_cfg: EarningsCalendarConfig,
+    provider: EarningsCalendarProvider | None = None,
+) -> dict[str, str]:
+    """Fetch upcoming & historical earnings dates and EPS estimates for priority stocks."""
+    prov = provider or EarningsCalendarProvider()
+    results: dict[str, str] = {}
+    for stock in earnings_cfg.focus_stocks:
+        try:
+            df = prov.fetch_stock_earnings(
+                symbol=stock.symbol,
+                provider_symbol=stock.provider_symbol,
+            )
+            total = store.upsert_earnings(stock.symbol, df)
+            results[stock.symbol] = f"ok ({len(df)} dates, {total} total)"
+        except Exception as exc:  # noqa: BLE001
+            results[stock.symbol] = f"ERROR: {exc}"
     store.refresh_views()
     return results
 

@@ -1,0 +1,198 @@
+# Four Major Quarterly Earnings Seasons (US peak windows + HK/China lag notes)
+# and Priority Earnings Watchlist (US Megacaps / AI / Semis / Bank Bellwether + HK/China Leaders)
+
+seasons:
+  - quarter: "Q4"
+    label: "Q4 及年报财报季"
+    start_mmdd: "01-13"
+    end_mmdd: "02-28"
+    note: "美股银行股 (JPM) 打响；科技七巨头集中在 1 月底–2 月初，NVDA 在 2 月下旬；港股/中概年报延续至 3 月下旬"
+
+  - quarter: "Q1"
+    label: "Q1 一季报财报季"
+    start_mmdd: "04-13"
+    end_mmdd: "05-25"
+    note: "美股一季报高峰集中在 4 月下旬–5 月上旬，NVDA 及中概/港股一季报集中在 5 月中下旬"
+
+  - quarter: "Q2"
+    label: "Q2 二季报 / 中报财报季"
+    start_mmdd: "07-13"
+    end_mmdd: "08-25"
+    note: "美股科技中报集中在 7 月下旬–8 月初，港股/中概中报与 NVDA 集中在 8 月中下旬"
+
+  - quarter: "Q3"
+    label: "Q3 三季报财报季"
+    start_mmdd: "10-13"
+    end_mmdd: "11-25"
+    note: "美股三季报高峰在 10 月下旬–11 月初，NVDA 及港股/中概三季报集中在 11 月中下旬"
+
+focus_stocks:
+  # US Earnings Bellwether & Semis / AI / Mag 7
+  - symbol: "JPM"
+    provider_symbol: "JPM"
+    name: "摩根大通 (财报季风向标)"
+    market: "US"
+    sector: "金融"
+    priority: 1
+
+  - symbol: "TSM"
+    provider_symbol: "TSM"
+    name: "台积电 (半导体风向标)"
+    market: "US"
+    sector: "半导体"
+    priority: 1
+
+  - symbol: "NVDA"
+    provider_symbol: "NVDA"
+    name: "英伟达 (AI 算力核心)"
+    market: "US"
+    sector: "半导体"
+    priority: 1
+
+  - symbol: "AAPL"
+    provider_symbol: "AAPL"
+    name: "苹果"
+    market: "US"
+    sector: "科技"
+    priority: 1
+
+  - symbol: "MSFT"
+    provider_symbol: "MSFT"
+    name: "微软"
+    market: "US"
+    sector: "科技"
+    priority: 1
+
+  - symbol: "AMZN"
+    provider_symbol: "AMZN"
+    name: "亚马逊"
+    market: "US"
+    sector: "可选消费"
+    priority: 1
+
+  - symbol: "GOOGL"
+    provider_symbol: "GOOGL"
+    name: "谷歌 Alphabet"
+    market: "US"
+    sector: "通信服务"
+    priority: 1
+
+  - symbol: "META"
+    provider_symbol: "META"
+    name: "Meta Platforms"
+    market: "US"
+    sector: "通信服务"
+    priority: 1
+
+  - symbol: "TSLA"
+    provider_symbol: "TSLA"
+    name: "特斯拉"
+    market: "US"
+    sector: "可选消费"
+    priority: 1
+
+  - symbol: "AVGO"
+    provider_symbol: "AVGO"
+    name: "博通"
+    market: "US"
+    sector: "半导体"
+    priority: 2
+
+  - symbol: "AMD"
+    provider_symbol: "AMD"
+    name: "AMD"
+    market: "US"
+    sector: "半导体"
+    priority: 2
+
+  - symbol: "ASML"
+    provider_symbol: "ASML"
+    name: "阿斯麦 (光刻机)"
+    market: "US"
+    sector: "半导体"
+    priority: 2
+
+  - symbol: "MU"
+    provider_symbol: "MU"
+    name: "美光科技"
+    market: "US"
+    sector: "半导体"
+    priority: 2
+
+  - symbol: "NFLX"
+    provider_symbol: "NFLX"
+    name: "奈飞"
+    market: "US"
+    sector: "通信服务"
+    priority: 2
+
+  - symbol: "ORCL"
+    provider_symbol: "ORCL"
+    name: "甲骨文"
+    market: "US"
+    sector: "科技"
+    priority: 2
+
+  - symbol: "PLTR"
+    provider_symbol: "PLTR"
+    name: "Palantir"
+    market: "US"
+    sector: "AI 软件"
+    priority: 2
+
+  # HK & China ADR Core Leaders
+  - symbol: "0700.HK"
+    provider_symbol: "0700.HK"
+    name: "腾讯控股"
+    market: "HK"
+    sector: "港股科技"
+    priority: 1
+
+  - symbol: "9988.HK"
+    provider_symbol: "9988.HK"
+    name: "阿里巴巴"
+    market: "HK"
+    sector: "港股科技"
+    priority: 1
+
+  - symbol: "PDD"
+    provider_symbol: "PDD"
+    name: "拼多多"
+    market: "US"
+    sector: "中概互联"
+    priority: 1
+
+  - symbol: "3690.HK"
+    provider_symbol: "3690.HK"
+    name: "美团"
+    market: "HK"
+    sector: "港股科技"
+    priority: 1
+
+  - symbol: "1810.HK"
+    provider_symbol: "1810.HK"
+    name: "小米集团"
+    market: "HK"
+    sector: "港股科技"
+    priority: 1
+
+  - symbol: "9618.HK"
+    provider_symbol: "9618.HK"
+    name: "京东集团"
+    market: "HK"
+    sector: "港股科技"
+    priority: 2
+
+  - symbol: "9999.HK"
+    provider_symbol: "9999.HK"
+    name: "网易"
+    market: "HK"
+    sector: "港股科技"
+    priority: 2
+
+  - symbol: "1211.HK"
+    provider_symbol: "1211.HK"
+    name: "比亚迪股份"
+    market: "HK"
+    sector: "新能源车"
+    priority: 2

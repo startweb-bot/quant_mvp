@@ -147,6 +147,31 @@ class InstitutionalConfig(BaseModel):
         return {e.symbol: e for e in self.etfs}
 
 
+class EarningsSeasonRule(BaseModel):
+    quarter: Literal["Q1", "Q2", "Q3", "Q4"]
+    label: str
+    start_mmdd: str
+    end_mmdd: str
+    note: str = ""
+
+
+class EarningsStockConfig(BaseModel):
+    symbol: str
+    provider_symbol: str
+    name: str
+    market: Literal["US", "HK", "CN"] = "US"
+    sector: str = ""
+    priority: int = 1
+
+
+class EarningsCalendarConfig(BaseModel):
+    seasons: list[EarningsSeasonRule] = Field(default_factory=list)
+    focus_stocks: list[EarningsStockConfig] = Field(default_factory=list)
+
+    def stock_by_symbol(self) -> dict[str, EarningsStockConfig]:
+        return {s.symbol: s for s in self.focus_stocks}
+
+
 class WatchAlertConfig(BaseModel):
     index_move_pct: float = 0.02
     etf_move_pct: float = 0.03
@@ -321,3 +346,10 @@ def load_institutional(path: Path | None = None) -> InstitutionalConfig:
     with cfg_path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     return InstitutionalConfig.model_validate(raw)
+
+
+def load_earnings_calendar(path: Path | None = None) -> EarningsCalendarConfig:
+    cfg_path = path or (project_root() / "config" / "earnings_calendar.yaml")
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return EarningsCalendarConfig.model_validate(raw)

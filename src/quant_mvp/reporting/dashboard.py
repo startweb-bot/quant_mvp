@@ -13,11 +13,13 @@ from plotly.subplots import make_subplots
 
 from quant_mvp.backtest.engine import BacktestResult, CrossMarketBacktester
 from quant_mvp.config import (
+    EarningsCalendarConfig,
     InstitutionalConfig,
     MacroCalendarConfig,
     SettingsConfig,
     UniverseConfig,
     WatchlistConfig,
+    load_earnings_calendar,
     load_institutional,
     load_macro_calendar,
     project_root,
@@ -27,6 +29,7 @@ from quant_mvp.signals.generator import generate_rebalance_signal, load_or_init_
 from quant_mvp.strategies import build_strategy
 from quant_mvp.strategies.macro_regime import MacroPanel
 from quant_mvp.watch.digest import MarketWatchDigest, build_market_watch_digest
+from quant_mvp.watch.earnings_monitor import build_events_and_earnings_report
 from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
 
@@ -568,6 +571,7 @@ def build_dashboard_report(
     watchlist: WatchlistConfig | None = None,
     macro_calendar: MacroCalendarConfig | None = None,
     institutional_cfg: InstitutionalConfig | None = None,
+    earnings_calendar: EarningsCalendarConfig | None = None,
     start_date: date | None = date(2016, 1, 1),
     end_date: date | None = None,
     include_macro: bool = True,
@@ -582,9 +586,11 @@ def build_dashboard_report(
     macro_df = store.read_macro_series()
     fund_13f_df = store.read_fund_13f()
     etf_hold_df = store.read_etf_holdings()
+    earnings_df = store.read_earnings()
     macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
     cal = macro_calendar or load_macro_calendar()
     inst_cfg = institutional_cfg or load_institutional()
+    er_cfg = earnings_calendar or load_earnings_calendar()
 
     bt = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=True)
     bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
@@ -691,6 +697,12 @@ def build_dashboard_report(
         etf_holdings_df=etf_hold_df,
         price_df=combined_px,
     )
+    events_report = build_events_and_earnings_report(
+        earnings_cfg=er_cfg,
+        earnings_df=earnings_df,
+        macro_calendar=cal,
+        price_df=combined_px,
+    )
 
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
     cond_stats = _compute_conditional_stats(watch_df)
@@ -756,6 +768,7 @@ def build_dashboard_report(
         "signals": signal_cards,
         "watch": watch_payload,
         "macro_monitor": macro_report.model_dump(),
+        "events_earnings": events_report.model_dump(),
         "holdings_monitor": holdings_report.model_dump(),
         "correlations": corr_data,
         "conditional": cond_stats,
@@ -885,7 +898,7 @@ def build_dashboard_report(
 
     <nav class="tabs">
       <button class="btn active" data-tab="watch">1. 每日涨跌幅与近1-2年趋势</button>
-      <button class="btn" data-tab="macro">2. 🏛️ 美联储与宏观监测</button>
+      <button class="btn" data-tab="macro">2. 🏛️ 美联储、宏观与四大财报季</button>
       <button class="btn" data-tab="overview">3. 策略回测与净值</button>
       <button class="btn" data-tab="signals">4. 持仓、调仓信号与机构/ETF追踪</button>
       <button class="btn" data-tab="factors">5. 驱动因子与历史胜率</button>
@@ -938,23 +951,78 @@ def build_dashboard_report(
       </div>
     </section>
 
-    <!-- Tab 2: Federal Reserve FOMC & US Macro Monitor -->
+    <!-- Tab 2: Federal Reserve FOMC, US Macro & Four Earnings Seasons Calendar -->
     <section id="tab-macro" class="panel">
-      <div id="macro-detail-cards" class="kpi-grid"></div>
-      <div class="card">
-        <h2>🏛️ 宏观重点警报（FOMC / 通胀 / 就业 / 利率 / 美元 / VIX）</h2>
-        <ul id="macro-alert-list" class="alert-list"></ul>
+      <div class="card" id="events-countdown-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">⏰ 重大事件发布倒计时 &amp; 空窗期监控中心（财报季 + 美联储 FOMC）</h2>
+            <div class="sub">实时追踪四大财报季高峰/空窗期、美联储议息倒计时与静默期（Blackout）、以及 24 只美/港股龙头财报发布日</div>
+          </div>
+          <div id="window-state-pill"></div>
+        </div>
+        <div id="window-state-note" class="sub" style="margin-bottom:12px"></div>
+        <div id="events-kpi-cards" class="kpi-grid" style="margin-bottom:14px"></div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:8px">🗓️ 即将到来的重磅节点倒计时（FOMC 静默/决议 + 财报季开启 + 重点龙头财报）</div>
+        <ul id="upcoming-events-list" class="alert-list"></ul>
       </div>
-      <div class="card">
-        <h2>未来美联储 FOMC 议息会议日程（官方 2026–2027 排期）</h2>
+
+      <div class="card" id="earnings-seasons-section">
+        <h2>📅 全年四大财报季与业绩空窗期排期（Q4 / Q1 / Q2 / Q3 滚动日历）</h2>
+        <div class="sub" style="margin-bottom:10px">高亮标出当前所处阶段（🔥 财报季高峰期 vs 📭 财报空窗期），清晰追踪下一个打破空窗期的业绩节点</div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>会议周期</th><th>决议日 (美东 14:00)</th><th>倒计时</th><th>是否含点阵图 SEP</th><th>备注</th></tr>
+              <tr><th>状态</th><th>类型</th><th>阶段名称</th><th>起止日期</th><th>持续天数</th><th>倒计时</th><th>说明</th></tr>
+            </thead>
+            <tbody id="seasons-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" id="earnings-calendar-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🔥 重点股票财报日历与发布倒计时（24 只美股 / 港股核心龙头）</h2>
+            <div class="sub">覆盖美股财报风向标 (JPM / TSM)、科技七巨头、AI 半导体与港股/中概核心龙头，按发布倒计时升序排列</div>
+          </div>
+          <div id="earnings-filter-btns" style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-eflt="ALL">全部</button>
+            <button class="btn" data-eflt="US">美股 US</button>
+            <button class="btn" data-eflt="HK">港股 HK</button>
+            <button class="btn" data-eflt="SOON30">⏰ 30天内发布</button>
+            <button class="btn" data-eflt="P1">🔥 核心必看</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>发布倒计时</th><th>下次财报日</th><th>所属财报季</th><th>代码</th><th>名称</th>
+                <th>市场 / 板块</th><th>预期 EPS</th><th>上期超预期</th><th>上期发布日</th><th>近5日</th><th>近20日</th>
+              </tr>
+            </thead>
+            <tbody id="earnings-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🏛️ 未来美联储 FOMC 议息会议与静默期排期（官方 2026–2027）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>会议周期</th><th>决议日 (美东 14:00)</th><th>决议倒计时</th><th>静默期 (Blackout)</th><th>当前状态</th><th>是否含点阵图 SEP</th><th>备注</th></tr>
             </thead>
             <tbody id="fomc-tbody" class="mono"></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="macro-detail-cards" class="kpi-grid"></div>
+      <div class="card">
+        <h2>🏛️ 宏观重点警报（FOMC / 通胀 / 就业 / 利率 / 美元 / VIX）</h2>
+        <ul id="macro-alert-list" class="alert-list"></ul>
       </div>
       <div class="card">
         <h2>10 年期美债收益率 · 美元指数 (DXY) · VIX 恐慌指数近 2 年走势</h2>
@@ -1609,23 +1677,156 @@ def build_dashboard_report(
       </tr>`).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--muted)">暂无归档文件</td></tr>`;
     }}
 
-    // Render Federal Reserve FOMC & US Macro Tab
+    // Render Federal Reserve FOMC, US Macro & Four Earnings Seasons Tab
     function renderMacroTab() {{
       const mm = DATA.macro_monitor || {{}};
       const fomc = mm.fomc || {{}};
       const inf = mm.inflation || {{}};
       const lab = mm.labor_economy || {{}};
       const mkt = mm.market_macro || {{}};
+      const ee = DATA.events_earnings || {{}};
+      const fw = ee.fomc_window || {{}};
+      const es = ee.earnings_season || {{}};
       const f = (v, s = "", sign = false) => (v == null ? "N/A" : `${{sign && v > 0 ? "+" : ""}}${{Number(v).toFixed(2)}}${{s}}`);
 
       const rateStr = (fomc.fed_target_low != null && fomc.fed_target_high != null)
         ? `${{fomc.fed_target_low.toFixed(2)}}% – ${{fomc.fed_target_high.toFixed(2)}}%` : "N/A";
-      const sepTag = fomc.next_has_sep ? " · 含点阵图 SEP" : "";
+      const sepTag = fomc.next_has_sep ? " · SEP" : "";
+      const nextStocks = (ee.stocks || []).filter(s => s.days_until != null).slice(0, 3);
+      const stockPills = nextStocks.map(s =>
+        `<span class="badge mono" style="border-color:var(--primary)">📈 ${{s.symbol}} ${{s.next_earnings_date.slice(5)}} (<b>T-${{s.days_until}}天</b>)</span>`
+      ).join("");
+      const winBadgeCls = ee.market_window_state === "DUAL_GAP" ? "neutral" : (ee.market_window_state === "DUAL_ACTIVE" ? "bear" : "bull");
+
       document.getElementById("fomc-banner").innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:13px">
-          <div><b>🏛️ 下次 FOMC 议息：</b><span class="mono">${{fomc.next_decision_date || "N/A"}}</span>（还有 <b class="mono">${{fomc.days_until_next ?? "N/A"}} 天</b>${{sepTag}}）｜ <b>联邦基金利率：</b><span class="mono">${{rateStr}}</span></div>
-          <div class="sub mono">CPI ${{f(inf.cpi_yoy, "%")}} · 核心PCE ${{f(inf.core_pce_yoy, "%")}} · 失业率 ${{f(lab.unemployment_rate, "%")}} · 10Y美债 ${{f(mkt.tnx_yield, "%")}} · DXY ${{f(mkt.dxy_level)}} · VIX ${{f(mkt.vix_level)}}</div>
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:13px">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+              <span class="pill ${{winBadgeCls}}">${{ee.market_window_label || "事件窗口监测"}}</span>
+              <span><b>🏛️ 下次 FOMC：</b><span class="mono">${{fw.next_decision_date || fomc.next_decision_date || "N/A"}}</span>（<b>T-${{fw.days_until_decision ?? fomc.days_until_next ?? "N/A"}}天</b>${{sepTag}} · 利率 <span class="mono">${{rateStr}}</span>）</span>
+            </div>
+            <div class="sub mono">CPI ${{f(inf.cpi_yoy, "%")}} · 核心PCE ${{f(inf.core_pce_yoy, "%")}} · 10Y美债 ${{f(mkt.tnx_yield, "%")}} · DXY ${{f(mkt.dxy_level)}} · VIX ${{f(mkt.vix_level)}}</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <span class="badge">${{es.phase_label || "四大财报季监测"}}</span>
+              <span class="badge">${{fw.window_label || "FOMC 窗口"}}</span>
+              ${{stockPills}}
+            </div>
+            <button class="btn" id="jump-events-btn" style="padding:3px 9px;font-size:12px">查看完整财报与议息倒计时 →</button>
+          </div>
         </div>`;
+
+      const jumpBtn = document.getElementById("jump-events-btn");
+      if (jumpBtn) {{
+        jumpBtn.addEventListener("click", () => {{
+          const macroTabBtn = document.querySelector('.tabs .btn[data-tab="macro"]');
+          if (macroTabBtn) macroTabBtn.click();
+          window.scrollTo({{ top: 0, behavior: "smooth" }});
+        }});
+      }}
+
+      // Events Countdown & Blackout Center (Tab 2 Top)
+      document.getElementById("window-state-pill").innerHTML = `<span class="pill ${{winBadgeCls}}" style="font-size:12.5px;padding:4px 10px">${{ee.market_window_label || "N/A"}}</span>`;
+      document.getElementById("window-state-note").textContent = ee.market_window_note || "";
+
+      const firstEv = (ee.upcoming_events || [])[0];
+      const evKpis = [
+        {{
+          t: "📊 四大财报季 / 空窗期状态",
+          v: es.is_gap ? `📭 空窗期 (剩 ${{es.days_until_next_season ?? "N/A"}} 天)` : `🔥 财报季 (剩 ${{es.days_remaining ?? "N/A"}} 天)`,
+          s: es.is_gap ? `下季: ${{es.next_season_label || "N/A"}} (${{es.next_season_start || "N/A"}})` : `${{es.current_label || ""}} (${{es.current_start}} → ${{es.current_end}})`
+        }},
+        {{
+          t: "🏛️ FOMC 议息与静默期状态",
+          v: fw.is_gap ? `📭 议息空窗 (T-${{fw.days_until_decision ?? "N/A"}}天)` : (fw.is_blackout ? `🔇 静默/议息 (T-${{fw.days_until_decision ?? "N/A"}}天)` : `⏰ 临近静默 (T-${{fw.days_until_decision ?? "N/A"}}天)`),
+          s: `决议 ${{fw.next_decision_date || "N/A"}} · 静默期 ${{fw.blackout_start || "N/A"}} → ${{fw.blackout_end || "N/A"}}`
+        }},
+        {{
+          t: "🔥 重点龙头财报密度",
+          v: `7天内 ${{ee.upcoming_7d_count ?? 0}} 家 · 21天内 ${{ee.upcoming_21d_count ?? 0}} 家`,
+          s: `共监测 ${{(ee.stocks || []).length}} 只美/港股核心龙头财报排期`
+        }},
+        {{
+          t: "⚡ 下一个打破空窗的重磅节点",
+          v: firstEv ? `T-${{firstEv.days_until}} 天 (${{firstEv.event_date}})` : "暂无排期",
+          s: firstEv ? firstEv.title : "请先同步财报日历"
+        }},
+      ];
+      document.getElementById("events-kpi-cards").innerHTML = evKpis.map(c =>
+        `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:17px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+      ).join("");
+
+      const evList = ee.upcoming_events || [];
+      document.getElementById("upcoming-events-list").innerHTML = evList.length
+        ? evList.slice(0, 10).map(ev => {{
+            const border = ev.event_type === "FOMC" || ev.event_type === "EARNINGS_SEASON"
+              ? "var(--err)"
+              : (ev.days_until <= 7 ? "var(--warn)" : "var(--primary)");
+            return `<li style="border-left:3px solid ${{border}};display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px">
+              <span><span class="pill ${{ev.days_until <= 7 ? 'bear' : (ev.days_until <= 21 ? 'bull' : 'neutral')}} mono">T-${{ev.days_until}}天</span> <b class="mono">${{ev.event_date}}</b> · <b>${{ev.title}}</b></span>
+              <span class="sub">${{ev.detail}}</span>
+            </li>`;
+          }}).join("")
+        : `<li>暂无即将发布的事件排期。</li>`;
+
+      // Four Seasons + Four Gaps Rolling Table
+      const sched = es.schedule || [];
+      document.getElementById("seasons-tbody").innerHTML = sched.length ? sched.map(w => {{
+        const curBadge = w.is_current
+          ? (w.kind === "GAP" ? '<span class="pill neutral">◀ 当前所处 (空窗期)</span>' : '<span class="pill bear">◀ 当前所处 (财报季)</span>')
+          : '<span class="sub">后续排期</span>';
+        const kindBadge = w.kind === "GAP"
+          ? '<span class="pill neutral">📭 空窗期</span>'
+          : '<span class="pill bull">🔥 财报季</span>';
+        const cdStr = w.is_current
+          ? `距结束 <b>${{w.days_until_end}} 天</b>`
+          : (w.days_until_start >= 0 ? `<b>T-${{w.days_until_start}} 天</b>后开启` : "已结束");
+        return `<tr class="${{w.is_current ? 'highlight-row' : ''}}">
+          <td style="text-align:center">${{curBadge}}</td>
+          <td style="text-align:center">${{kindBadge}}</td>
+          <td><b>${{w.label}}</b></td>
+          <td class="mono">${{w.start_date}} → ${{w.end_date}}</td>
+          <td class="mono">${{w.duration_days}} 天</td>
+          <td class="mono">${{cdStr}}</td>
+          <td style="text-align:left;white-space:normal;min-width:220px;color:var(--muted);font-size:12px">${{w.note}}</td>
+        </tr>`;
+      }}).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无财报季排期</td></tr>`;
+
+      // Priority Stocks Earnings Calendar with Filters
+      let erFilter = "ALL";
+      function renderEarningsTable() {{
+        document.querySelectorAll("#earnings-filter-btns .btn").forEach(b => b.classList.toggle("active", b.dataset.eflt === erFilter));
+        let rows = [...(ee.stocks || [])];
+        if (erFilter === "US") rows = rows.filter(r => r.market === "US");
+        else if (erFilter === "HK") rows = rows.filter(r => r.market === "HK");
+        else if (erFilter === "SOON30") rows = rows.filter(r => r.days_until != null && r.days_until <= 30);
+        else if (erFilter === "P1") rows = rows.filter(r => r.priority === 1);
+
+        document.getElementById("earnings-tbody").innerHTML = rows.length ? rows.map(r => {{
+          const pillCls = r.countdown_status === "THIS_WEEK" ? "bear" : (r.countdown_status === "UPCOMING_21D" ? "bull" : "neutral");
+          const surpHtml = r.last_surprise_pct == null
+            ? "—"
+            : `<span class="${{r.last_surprise_pct >= 0 ? 'pos' : 'neg'}}">${{r.last_surprise_pct >= 0 ? 'Beat +' : 'Miss '}}${{r.last_surprise_pct.toFixed(1)}}%</span>`;
+          return `<tr>
+            <td style="text-align:center"><span class="pill ${{pillCls}}">${{r.countdown_label}}</span></td>
+            <td><b>${{r.next_earnings_date || "待定"}}</b></td>
+            <td style="font-family:sans-serif;color:var(--muted)">${{r.season_tag || "—"}}</td>
+            <td><b>${{r.symbol}}</b></td>
+            <td style="font-family:sans-serif">${{r.name}}</td>
+            <td style="font-family:sans-serif;text-align:center">${{r.market}} · ${{r.sector}}</td>
+            <td>${{r.eps_estimate != null ? r.eps_estimate.toFixed(2) : "—"}}</td>
+            <td>${{surpHtml}}</td>
+            <td style="color:var(--muted)">${{r.last_report_date || "—"}}</td>
+            <td>${{r.ret_5d != null ? fmtPct(r.ret_5d) : "—"}}</td>
+            <td>${{r.ret_20d != null ? fmtPct(r.ret_20d) : "—"}}</td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="11" style="text-align:center;color:var(--muted)">当前筛选条件下无财报记录</td></tr>`;
+      }}
+      document.querySelectorAll("#earnings-filter-btns .btn").forEach(b => {{
+        b.addEventListener("click", () => {{ erFilter = b.dataset.eflt; renderEarningsTable(); }});
+      }});
+      renderEarningsTable();
 
       const cards = [
         {{
@@ -1668,14 +1869,16 @@ def build_dashboard_report(
         ? malerts.map(a => `<li style="border-left:3px solid ${{a.severity === 'HIGH' ? 'var(--err)' : 'var(--warn)'}}"><b>[${{a.severity}} / ${{a.symbol}}]</b> ${{a.message}}</li>`).join("")
         : `<li>当前宏观指标处于温和常态区间，无新增宏观警报。</li>`;
 
-      const upcoming = fomc.upcoming_meetings || [];
+      const upcoming = (fw.upcoming_meetings && fw.upcoming_meetings.length) ? fw.upcoming_meetings : (fomc.upcoming_meetings || []);
       document.getElementById("fomc-tbody").innerHTML = upcoming.length ? upcoming.map(m => `<tr>
         <td>${{m.start_date}} → ${{m.decision_date}}</td>
         <td><b>${{m.decision_date}}</b></td>
-        <td>${{m.days_away}} 天</td>
+        <td><b>T-${{m.days_away}} 天</b></td>
+        <td>${{m.blackout_start ? `${{m.blackout_start}} → ${{m.blackout_end}}` : "—"}}</td>
+        <td style="text-align:center"><span class="pill neutral">${{m.status_label || "排期中"}}</span></td>
         <td style="text-align:center">${{m.has_sep ? '<span class="pill bear">含点阵图 SEP</span>' : '<span class="pill neutral">常规会议</span>'}}</td>
         <td style="font-family:sans-serif">${{m.note}}</td>
-      </tr>`).join("") : `<tr><td colspan="5" style="text-align:center;color:var(--muted)">暂无后续排期</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无后续排期</td></tr>`;
     }}
 
     renderWatchTab();
