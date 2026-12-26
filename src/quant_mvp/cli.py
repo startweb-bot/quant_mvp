@@ -33,6 +33,7 @@ from quant_mvp.data.store import (
     sync_institutional_holdings,
     sync_macro_series,
     sync_sec_disclosures_and_guidance,
+    sync_stock_sentiment,
     sync_universe,
     sync_watchlist,
 )
@@ -49,6 +50,7 @@ from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
 from quant_mvp.watch.risk_radar import build_risk_radar_2027_report
 from quant_mvp.watch.sec_guidance_monitor import build_sec_and_guidance_report
+from quant_mvp.watch.sentiment_monitor import build_bull_bear_report
 
 app = typer.Typer(
     name="quant",
@@ -233,7 +235,48 @@ def _run_incremental_sync(
         radar_cfg=load_risk_radar_2027(),
     )
     s_res.update({f"CapEx:{k}": v for k, v in c_res.items()})
+    sent_res = sync_stock_sentiment(
+        store=store,
+        inst_cfg=inst_cfg,
+    )
+    s_res.update({f"Sent:{k}": v for k, v in sent_res.items()})
     return u_res, w_res, m_res, h_res, e_res, s_res
+
+
+@app.command()
+def sentiment(
+    sync_data: bool = typer.Option(False, "--sync", help="Fetch latest short interest, options Put/Call, 4M bull/bear ratings & 13F options."),
+    include_13f: bool = typer.Option(False, help="Also refresh 13F filings (including short-contrarian funds) when --sync is set."),
+    notify: bool = typer.Option(False, help="Push Big Shorts/Bulls & Short-Interest report to webhooks/SMTP."),
+    dry_run: bool = typer.Option(True, help="Preview digest without calling external webhooks."),
+) -> None:
+    """Track Big Shorts/Bulls 13F option bets, stock Short Interest % of Float, and Bull/Bear ratio changes."""
+    inst_cfg = load_institutional()
+    store = DuckDBStore()
+
+    if sync_data:
+        if include_13f:
+            console.print("[bold blue]Refreshing 13F institutional & short-contrarian filings...[/bold blue]")
+            h_res = sync_institutional_holdings(store=store, inst_cfg=inst_cfg, num_quarters=2, sync_13f=True, sync_etfs=False)
+            h_ok = sum(1 for v in h_res.values() if not v.startswith("ERROR"))
+            console.print(f"[green]13F synced: {h_ok}/{len(h_res)}[/green]")
+        console.print("[bold blue]Syncing stock short interest, options Put/Call, and 4M bull/bear rating trends...[/bold blue]")
+        st_res = sync_stock_sentiment(store=store, inst_cfg=inst_cfg)
+        ok_n = sum(1 for v in st_res.values() if not v.startswith("ERROR"))
+        console.print(f"[green]Sentiment & Short Interest synced: {ok_n}/{len(st_res)} succeeded.[/green]")
+
+    report = build_bull_bear_report(
+        inst_cfg=inst_cfg,
+        sentiment_df=store.read_stock_sentiment(),
+        fund_13f_df=store.read_fund_13f(),
+    )
+    console.print(Markdown(report.markdown_summary))
+    if notify:
+        res = dispatch_markdown(title="Quant MVP 大空头多头与做空比例监测", markdown_body=report.markdown_summary, dry_run=False)
+        console.print(f"\n[bold]Sentiment Notification Dispatch:[/bold] {res}")
+    elif dry_run:
+        res = dispatch_markdown(title="Quant MVP 大空头多头与做空比例监测", markdown_body=report.markdown_summary, dry_run=True)
+        console.print(f"\n[dim]Dry-Run Notification Status:[/dim] {res}")
 
 
 @app.command()

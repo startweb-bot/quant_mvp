@@ -36,6 +36,7 @@ from quant_mvp.watch.holdings_monitor import build_holdings_monitor_report
 from quant_mvp.watch.macro_monitor import build_macro_monitor_report
 from quant_mvp.watch.risk_radar import build_risk_radar_2027_report
 from quant_mvp.watch.sec_guidance_monitor import build_sec_and_guidance_report
+from quant_mvp.watch.sentiment_monitor import build_bull_bear_report
 
 
 def _fmt_pct(v: float | None, signed: bool = False) -> str:
@@ -1403,6 +1404,7 @@ def build_dashboard_report(
     sec_form4_df = store.read_sec_form4()
     guidance_df = store.read_guidance()
     capex_df = store.read_capex()
+    sentiment_df = store.read_stock_sentiment()
     macro_panel = MacroPanel.from_bars(watch_df) if not watch_df.empty else None
     cal = macro_calendar or load_macro_calendar()
     inst_cfg = institutional_cfg or load_institutional()
@@ -1534,6 +1536,11 @@ def build_dashboard_report(
         capex_df=capex_df,
         guidance_df=guidance_df,
         filings_df=sec_filings_df,
+    )
+    bull_bear_report = build_bull_bear_report(
+        inst_cfg=inst_cfg,
+        sentiment_df=sentiment_df,
+        fund_13f_df=fund_13f_df,
     )
 
     corr_data = _compute_factor_correlations(store, bars_df, watch_df)
@@ -1683,6 +1690,13 @@ def build_dashboard_report(
             "latest": risk_radar_report.as_of_date,
             "detail": f"通胀反弹 · AI CapEx (${risk_radar_report.total_latest_capex_b:.0f}B/季) · 政策地缘",
         },
+        {
+            "name": "做空比例 & 多空情绪快照",
+            "status": "OK" if not sentiment_df.empty else "EMPTY",
+            "count": f"{len(bull_bear_report.stocks)} 只个股 · {bull_bear_report.total_put_bets} PUT / {bull_bear_report.total_call_bets} CALL",
+            "latest": bull_bear_report.as_of_date,
+            "detail": "FINRA 做空比例与月变动、期权 P/C 比、4 个月机构多空评级变化",
+        },
     ]
 
     watch_payload = digest.model_dump() if digest is not None else {"rows": [], "alerts": [], "macro": {}}
@@ -1697,6 +1711,7 @@ def build_dashboard_report(
         "events_earnings": events_report.model_dump(),
         "sec_guidance": sec_guidance_report.model_dump(),
         "risk_radar_2027": risk_radar_report.model_dump(),
+        "bull_bear_short": bull_bear_report.model_dump(),
         "holdings_monitor": holdings_report.model_dump(),
         "backtest": bt_analytics,
         "correlations": corr_data,
@@ -1881,7 +1896,7 @@ def build_dashboard_report(
       <button class="btn active" data-tab="watch">1. 每日涨跌幅与近1-2年趋势</button>
       <button class="btn" data-tab="macro">2. 🏛️ 宏观、财报指引与 SEC 披露</button>
       <button class="btn" data-tab="overview">3. 策略回测与净值</button>
-      <button class="btn" data-tab="signals">4. 持仓、调仓信号与机构/ETF追踪</button>
+      <button class="btn" data-tab="signals">4. 持仓、做空比例与多空/机构追踪</button>
       <button class="btn" data-tab="factors">5. 驱动因子与历史胜率</button>
       <button class="btn" data-tab="archives">6. ⚙️ 系统体检与归档</button>
     </nav>
@@ -2277,6 +2292,50 @@ def build_dashboard_report(
           <div class="table-wrap">
             <table id="strategy-matrix-table" class="mono"></table>
           </div>
+        </div>
+      </div>
+
+      <div class="card" id="bull-bear-short-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🐂🐻 大空头与多头动向 · 个股做空比例 &amp; 看多/看空比例变化</h2>
+            <div class="sub">整合 FINRA 流通股做空比例 (Short % of Float) 与单月增减、实时期权 Put/Call 多空持仓比、近 4 个月华尔街看多/看空占比变化及 13F 大空头 PUT/CALL 期权押注</div>
+          </div>
+          <input id="sentiment-search" class="search-input" type="search" placeholder="🔍 搜索个股 (如 NVDA / TSLA / MSTR)..." />
+        </div>
+        <div id="sentiment-kpis" class="kpi-grid" style="margin-bottom:12px"></div>
+        <div id="sentiment-spotlights" class="alloc-grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr));margin-bottom:14px"></div>
+        <div class="controls">
+          <div style="font-weight:600;font-size:13px">📊 个股做空比例与看多/看空比例变化全景表</div>
+          <div id="sentiment-filter-btns" style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-smode="ALL">全部</button>
+            <button class="btn" data-smode="HIGH_SHORT">🔥 高做空 (≥4%)</button>
+            <button class="btn" data-smode="SURGE">🚨 本月加空 (≥+10%)</button>
+            <button class="btn" data-smode="BEAR_OPT">⚠️ 期权偏空 (P/C≥0.8)</button>
+            <button class="btn" data-smode="BEAR_SHIFT">📉 看空比例上升</button>
+            <button class="btn" data-smode="US">美股 US</button>
+            <button class="btn" data-smode="HK">港股 HK</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="margin-bottom:14px">
+          <table>
+            <thead>
+              <tr>
+                <th>代码 / 名称</th><th>综合状态</th><th>流通股做空比例</th><th>回补天数 (DTC)</th><th>较上月做空变动</th>
+                <th>期权多空比 (Call% vs Put% · P/C)</th><th>机构多空占比 (多/中/空)</th><th>看多/看空变化 (1M / 3M)</th><th>13F 机构多空</th>
+              </tr>
+            </thead>
+            <tbody id="sentiment-tbody"></tbody>
+          </table>
+        </div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:8px">🏛️ 大空头 &amp; 对冲基金 13F 期权多空押注榜（PUT 看空 vs CALL 看多）</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>基金名称</th><th>方向</th><th>动作</th><th>代码</th><th>公司名称</th><th>报告期</th><th>期权名义市值 ($M)</th><th>占组合权重</th></tr>
+            </thead>
+            <tbody id="option-bets-tbody" class="mono"></tbody>
+          </table>
         </div>
       </div>
 
@@ -2837,6 +2896,147 @@ def build_dashboard_report(
             </tr>`).join("")}}
           </tbody>`;
       }}
+
+      // Render Big Shorts / Bulls, Short Interest & Bull/Bear Ratio Changes (Tab 4)
+      const bb = DATA.bull_bear_short || {{}};
+      const sStocks = bb.stocks || [];
+      const topShort = (bb.top_shorted || [])[0];
+      const topSurge = (bb.biggest_short_surge || [])[0];
+      const topBearOpt = (bb.bearish_options || [])[0];
+      const bbKpis = [
+        {{
+          t: "🔥 最高流通股做空比例",
+          v: topShort ? `${{topShort.symbol}} (${{(topShort.short_pct_float * 100).toFixed(2)}}%)` : "N/A",
+          s: topShort ? `${{topShort.name}} · 回补 ${{topShort.short_ratio_dtc != null ? topShort.short_ratio_dtc.toFixed(1) + "天" : "—"}} · 单月 ${{topShort.short_change_mom_pct != null ? (topShort.short_change_mom_pct >= 0 ? "+" : "") + (topShort.short_change_mom_pct * 100).toFixed(1) + "%" : "—"}}` : "运行 uv run quant sentiment --sync"
+        }},
+        {{
+          t: "🚨 单月做空激增最快",
+          v: topSurge ? `${{topSurge.symbol}} (${{topSurge.short_change_mom_pct >= 0 ? "+" : ""}}${{(topSurge.short_change_mom_pct * 100).toFixed(1)}}%)` : "N/A",
+          s: topSurge ? `${{topSurge.name}} · 当前做空占比 ${{topSurge.short_pct_float != null ? (topSurge.short_pct_float * 100).toFixed(2) + "%" : "—"}}` : "空头正在加码风向标"
+        }},
+        {{
+          t: "⚠️ 期权最看空 (Put/Call 最高)",
+          v: topBearOpt ? `${{topBearOpt.symbol}} (P/C ${{topBearOpt.put_call_oi_ratio.toFixed(2)}})` : "N/A",
+          s: topBearOpt ? `${{topBearOpt.name}} · 期权看空 ${{(topBearOpt.opt_bear_pct * 100).toFixed(0)}}% vs 看多 ${{(topBearOpt.opt_bull_pct * 100).toFixed(0)}}%` : "近两期期权未平仓合约多空比"
+        }},
+        {{
+          t: "🏛️ 机构 13F 期权多空押注",
+          v: `🐻 ${{bb.total_put_bets ?? 0}} PUT / 🐂 ${{bb.total_call_bets ?? 0}} CALL`,
+          s: `PUT 看空 $${{(bb.total_put_usd_m ?? 0).toLocaleString()}}M · CALL 看多 $${{(bb.total_call_usd_m ?? 0).toLocaleString()}}M`
+        }},
+      ];
+      document.getElementById("sentiment-kpis").innerHTML = bbKpis.map(c =>
+        `<div class="card" style="margin:0;padding:12px 14px"><div class="sub">${{c.t}}</div><div class="kpi-val" style="font-size:17px">${{c.v}}</div><div class="sub">${{c.s}}</div></div>`
+      ).join("");
+
+      const renderMiniRank = (title, cls, list, valFn) => `
+        <div class="alloc-item">
+          <div style="font-weight:600;margin-bottom:6px" class="${{cls}}">${{title}}</div>
+          ${{list.length ? list.map(r => `<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:4px 0;border-bottom:1px solid var(--border)">
+            <span><b class="mono">${{r.symbol}}</b> <span class="sub">${{r.name}}</span></span>
+            <span class="mono">${{valFn(r)}}</span>
+          </div>`).join("") : '<div class="sub">暂无数据</div>'}}
+        </div>`;
+      document.getElementById("sentiment-spotlights").innerHTML =
+        renderMiniRank("🐻 流通股做空比例 Top 6（高轧空监控）", "neg", bb.top_shorted || [], r => `<b>${{(r.short_pct_float * 100).toFixed(2)}}%</b> <span class="sub">(${{r.short_ratio_dtc != null ? r.short_ratio_dtc.toFixed(1) + 'd' : '—'}})</span>`) +
+        renderMiniRank("🚨 单月空头加仓最快 Top 6", "warn", bb.biggest_short_surge || [], r => `<span class="${{r.short_change_mom_pct >= 0 ? 'neg' : 'pos'}}"><b>${{r.short_change_mom_pct >= 0 ? '+' : ''}}${{(r.short_change_mom_pct * 100).toFixed(1)}}%</b></span> <span class="sub">(${{r.short_pct_float != null ? (r.short_pct_float * 100).toFixed(1) + '%' : '—'}})</span>`) +
+        renderMiniRank("⚠️ 期权最看空 Top 6 (Put/Call OI)", "neg", bb.bearish_options || [], r => `<b>P/C ${{r.put_call_oi_ratio.toFixed(2)}}</b> <span class="sub">(空${{(r.opt_bear_pct * 100).toFixed(0)}}%)</span>`);
+
+      let sMode = "ALL";
+      let sQuery = "";
+      function renderSentimentTable() {{
+        document.querySelectorAll("#sentiment-filter-btns .btn").forEach(b => b.classList.toggle("active", b.dataset.smode === sMode));
+        const q = sQuery.trim().toLowerCase();
+        let rows = [...sStocks].filter(r =>
+          !q || (r.symbol || "").toLowerCase().includes(q) || (r.name || "").toLowerCase().includes(q) || (r.group || "").toLowerCase().includes(q)
+        );
+        if (sMode === "HIGH_SHORT") rows = rows.filter(r => r.short_pct_float != null && r.short_pct_float >= 0.04);
+        else if (sMode === "SURGE") rows = rows.filter(r => r.short_change_mom_pct != null && r.short_change_mom_pct >= 0.10);
+        else if (sMode === "BEAR_OPT") rows = rows.filter(r => r.put_call_oi_ratio != null && r.put_call_oi_ratio >= 0.80);
+        else if (sMode === "BEAR_SHIFT") rows = rows.filter(r => (r.anl_bear_chg_1m != null && r.anl_bear_chg_1m > 0.005) || (r.anl_bear_chg_3m != null && r.anl_bear_chg_3m > 0.005) || (r.short_change_mom_pct != null && r.short_change_mom_pct >= 0.10));
+        else if (sMode === "US") rows = rows.filter(r => r.market === "US");
+        else if (sMode === "HK") rows = rows.filter(r => r.market === "HK");
+
+        const deltaPp = (v, invertColor = false) => {{
+          if (v == null || Math.abs(v) < 0.0005) return '<span class="sub">0.0pp</span>';
+          const cls = invertColor ? (v > 0 ? "neg" : "pos") : (v > 0 ? "pos" : "neg");
+          return `<span class="${{cls}}">${{v > 0 ? "+" : ""}}${{(v * 100).toFixed(1)}}pp</span>`;
+        }};
+
+        document.getElementById("sentiment-tbody").innerHTML = rows.length ? rows.map(r => {{
+          const lvlCls = r.sentiment_level === "BULL" ? "bull" : (r.sentiment_level === "BEAR" || r.sentiment_level === "SQUEEZE" ? "bear" : "neutral");
+          const spPct = r.short_pct_float != null ? (r.short_pct_float * 100) : null;
+          const spHtml = spPct != null
+            ? `<div style="display:flex;align-items:center;gap:6px;justify-content:flex-end">
+                 <div style="width:48px;height:7px;background:rgba(148,163,184,0.22);border-radius:4px;overflow:hidden">
+                   <div style="width:${{Math.min(100, spPct * 4).toFixed(0)}}%;height:100%;background:${{spPct >= 8 ? 'var(--err)' : (spPct >= 4 ? 'var(--warn)' : 'var(--primary)')}}"></div>
+                 </div>
+                 <b class="mono">${{spPct.toFixed(2)}}%</b>
+               </div>`
+            : '<span class="sub">— (港股无FINRA)</span>';
+
+          const momHtml = r.short_change_mom_pct != null
+            ? `<span class="mono ${{r.short_change_mom_pct > 0.05 ? 'neg' : (r.short_change_mom_pct < -0.05 ? 'pos' : '')}}"><b>${{r.short_change_mom_pct >= 0 ? '+' : ''}}${{(r.short_change_mom_pct * 100).toFixed(1)}}%</b></span>`
+            : '<span class="sub">—</span>';
+
+          const optHtml = r.opt_bull_pct != null
+            ? `<div style="min-width:135px">
+                 <div class="mono" style="font-size:11.5px;display:flex;justify-content:space-between"><span class="pos">多${{(r.opt_bull_pct*100).toFixed(0)}}%</span><span class="sub">P/C ${{r.put_call_oi_ratio.toFixed(2)}}</span><span class="neg">空${{(r.opt_bear_pct*100).toFixed(0)}}%</span></div>
+                 <div class="breadth-bar" style="height:6px;margin-top:3px"><div style="width:${{(r.opt_bull_pct*100).toFixed(0)}}%;background:var(--ok)"></div><div style="width:${{(r.opt_bear_pct*100).toFixed(0)}}%;background:var(--err)"></div></div>
+               </div>`
+            : '<span class="sub">—</span>';
+
+          const anlHtml = r.anl_bull_0m != null
+            ? `<div style="min-width:135px">
+                 <div class="mono" style="font-size:11.5px;display:flex;justify-content:space-between"><span class="pos">多${{(r.anl_bull_0m*100).toFixed(0)}}%</span><span class="sub">中${{((r.anl_hold_0m||0)*100).toFixed(0)}}%</span><span class="neg">空${{((r.anl_bear_0m||0)*100).toFixed(0)}}%</span></div>
+                 <div class="breadth-bar" style="height:6px;margin-top:3px">
+                   <div style="width:${{(r.anl_bull_0m*100).toFixed(0)}}%;background:var(--ok)"></div>
+                   <div style="width:${{((r.anl_hold_0m||0)*100).toFixed(0)}}%;background:var(--muted);opacity:0.45"></div>
+                   <div style="width:${{((r.anl_bear_0m||0)*100).toFixed(0)}}%;background:var(--err)"></div>
+                 </div>
+               </div>`
+            : '<span class="sub">—</span>';
+
+          const chgHtml = r.anl_bull_0m != null
+            ? `<div class="mono" style="font-size:11.5px;text-align:right">
+                 <div>1M: 多${{deltaPp(r.anl_bull_chg_1m, false)}} · 空${{deltaPp(r.anl_bear_chg_1m, true)}}</div>
+                 <div class="sub">3M: 多${{deltaPp(r.anl_bull_chg_3m, false)}} · 空${{deltaPp(r.anl_bear_chg_3m, true)}}</div>
+               </div>`
+            : '<span class="sub">—</span>';
+
+          const f13Html = (r.fund_bull_cnt || r.fund_bear_cnt || r.fund_put_cnt)
+            ? `<span class="mono"><span class="pos">🐂${{r.fund_bull_cnt}}</span> / <span class="neg">🐻${{r.fund_bear_cnt}}</span>${{r.fund_put_cnt ? ` <span class="badge">PUT×${{r.fund_put_cnt}}</span>` : ""}}</span>`
+            : '<span class="sub">—</span>';
+
+          return `<tr>
+            <td><b class="mono">${{r.symbol}}</b> <span class="sub">${{r.name}}</span></td>
+            <td style="text-align:center"><span class="pill ${{lvlCls}}">${{r.sentiment_tag}}</span></td>
+            <td>${{spHtml}}</td>
+            <td class="mono">${{r.short_ratio_dtc != null ? r.short_ratio_dtc.toFixed(1) + " 天" : "—"}}</td>
+            <td>${{momHtml}}</td>
+            <td>${{optHtml}}</td>
+            <td>${{anlHtml}}</td>
+            <td>${{chgHtml}}</td>
+            <td style="text-align:center">${{f13Html}}</td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="9" style="text-align:center;color:var(--muted)">暂无符合条件的做空与多空数据</td></tr>`;
+      }}
+      document.querySelectorAll("#sentiment-filter-btns .btn").forEach(b => b.addEventListener("click", () => {{ sMode = b.dataset.smode; renderSentimentTable(); }}));
+      const sSearch = document.getElementById("sentiment-search");
+      if (sSearch) sSearch.addEventListener("input", e => {{ sQuery = e.target.value; renderSentimentTable(); }});
+      renderSentimentTable();
+
+      const optBets = bb.option_bets || [];
+      document.getElementById("option-bets-tbody").innerHTML = optBets.length ? optBets.map(b => `<tr>
+        <td style="font-family:sans-serif"><b>${{b.fund_name}}</b></td>
+        <td style="text-align:center"><span class="pill ${{b.put_call === 'PUT' ? 'bear' : 'bull'}}">${{b.put_call === 'PUT' ? '🐻 PUT 看空' : '🐂 CALL 看多'}}</span></td>
+        <td style="text-align:center"><span class="badge">${{b.action}}</span></td>
+        <td><b>${{b.symbol}}</b></td>
+        <td style="font-family:sans-serif">${{b.issuer_name}}</td>
+        <td>${{b.report_date}}</td>
+        <td><b>$${{b.value_usd_m.toLocaleString()}}M</b></td>
+        <td>${{(b.weight * 100).toFixed(2)}}%</td>
+      </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">当前追踪基金 13F 暂无 PUT/CALL 期权持仓</td></tr>`;
 
       // Render 13F Superinvestor Funds & Consensus
       const hm = DATA.holdings_monitor || {{}};

@@ -120,6 +120,7 @@ def test_build_dashboard_report_generates_complete_html(
     assert "risk-radar-2027-section" in content
     assert "tab-signals" in content
     assert "inst-13f-section" in content
+    assert "bull-bear-short-section" in content
     assert "popular-etf-section" in content
     assert "strategy-matrix-table" in content
     assert "tab-factors" in content

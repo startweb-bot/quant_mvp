@@ -51,6 +51,21 @@ funds:
     manager: "Stanley Druckenmiller"
     cik: "0001536411"
     style: "宏观趋势 · 灵活调仓"
+    stance: "long_short"
+
+  - fund_id: "greenlight"
+    name: "大卫·艾因霍恩 · 绿光资本 (Greenlight)"
+    manager: "David Einhorn"
+    cik: "0001079114"
+    style: "著名大空头 · 价值多空对冲"
+    stance: "short_contrarian"
+
+  - fund_id: "scion"
+    name: "迈克尔·伯里 · Scion (《大空头》)"
+    manager: "Michael Burry"
+    cik: "0001649339"
+    style: "逆向大空头 · 深度价值与期权"
+    stance: "short_contrarian"
 
 etfs:
   - symbol: "SPY"
@@ -112,3 +127,37 @@ etfs:
     name: "南方恒生科技 ETF"
     market: "HK"
     category: "恒生科技"
+
+sentiment_stocks:
+  # Core US Tech / AI / Semis / Mag 7
+  - { symbol: "NVDA", name: "英伟达", market: "US", group: "AI算力" }
+  - { symbol: "TSLA", name: "特斯拉", market: "US", group: "多空焦点" }
+  - { symbol: "AAPL", name: "苹果", market: "US", group: "美股科技" }
+  - { symbol: "MSFT", name: "微软", market: "US", group: "美股科技" }
+  - { symbol: "AMZN", name: "亚马逊", market: "US", group: "美股科技" }
+  - { symbol: "GOOGL", name: "谷歌", market: "US", group: "美股科技" }
+  - { symbol: "META", name: "Meta", market: "US", group: "美股科技" }
+  - { symbol: "AMD", name: "AMD", market: "US", group: "半导体" }
+  - { symbol: "AVGO", name: "博通", market: "US", group: "半导体" }
+  - { symbol: "MU", name: "美光科技", market: "US", group: "存储芯片" }
+  - { symbol: "TSM", name: "台积电", market: "US", group: "半导体" }
+  - { symbol: "ASML", name: "阿斯麦", market: "US", group: "半导体" }
+  - { symbol: "PLTR", name: "Palantir", market: "US", group: "AI软件" }
+  - { symbol: "NFLX", name: "奈飞", market: "US", group: "流媒体" }
+  - { symbol: "ORCL", name: "甲骨文", market: "US", group: "云算力" }
+  - { symbol: "JPM", name: "摩根大通", market: "US", group: "金融" }
+  - { symbol: "PDD", name: "拼多多", market: "US", group: "中概互联" }
+  - { symbol: "BABA", name: "阿里巴巴 (ADR)", market: "US", group: "中概互联" }
+  # High-Short-Interest / Big-Short Battleground Stocks
+  - { symbol: "MSTR", name: "Strategy (微策略)", market: "US", group: "高做空焦点" }
+  - { symbol: "COIN", name: "Coinbase", market: "US", group: "高做空焦点" }
+  - { symbol: "SMCI", name: "超微电脑", market: "US", group: "高做空焦点" }
+  - { symbol: "GME", name: "GameStop", market: "US", group: "高做空焦点" }
+  - { symbol: "CVNA", name: "Carvana", market: "US", group: "高做空焦点" }
+  # HK Core Leaders (4-month analyst bull/bear ratio trend)
+  - { symbol: "0700.HK", name: "腾讯控股", market: "HK", group: "港股科技" }
+  - { symbol: "9988.HK", name: "阿里巴巴-W", market: "HK", group: "港股科技" }
+  - { symbol: "3690.HK", name: "美团-W", market: "HK", group: "港股科技" }
+  - { symbol: "1810.HK", name: "小米集团-W", market: "HK", group: "港股科技" }
+  - { symbol: "9618.HK", name: "京东集团-SW", market: "HK", group: "港股科技" }
+  - { symbol: "1211.HK", name: "比亚迪股份", market: "HK", group: "新能源车" }

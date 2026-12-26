@@ -125,6 +125,7 @@ class Fund13FConfig(BaseModel):
     manager: str = ""
     cik: str
     style: str = ""
+    stance: Literal["long_biased", "long_short", "short_contrarian"] = "long_biased"
 
 
 class TrackedEtfConfig(BaseModel):
@@ -135,16 +136,27 @@ class TrackedEtfConfig(BaseModel):
     category: str = ""
 
 
+class SentimentStockConfig(BaseModel):
+    symbol: str
+    name: str
+    market: Literal["US", "HK", "CN"] = "US"
+    group: str = ""
+
+
 class InstitutionalConfig(BaseModel):
     sec_user_agent: str = "QuantMVP/1.0 (quant-research@example.com)"
     funds: list[Fund13FConfig] = Field(default_factory=list)
     etfs: list[TrackedEtfConfig] = Field(default_factory=list)
+    sentiment_stocks: list[SentimentStockConfig] = Field(default_factory=list)
 
     def fund_by_id(self) -> dict[str, Fund13FConfig]:
         return {f.fund_id: f for f in self.funds}
 
     def etf_by_symbol(self) -> dict[str, TrackedEtfConfig]:
         return {e.symbol: e for e in self.etfs}
+
+    def sentiment_by_symbol(self) -> dict[str, SentimentStockConfig]:
+        return {s.symbol: s for s in self.sentiment_stocks}
 
 
 class EarningsSeasonRule(BaseModel):

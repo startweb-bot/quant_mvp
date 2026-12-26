@@ -36,6 +36,10 @@ from quant_mvp.data.providers.sec_disclosures_provider import (
     EarningsGuidanceProvider,
     SecDisclosuresProvider,
 )
+from quant_mvp.data.providers.sentiment_provider import (
+    SENTIMENT_COLUMNS,
+    StockSentimentProvider,
+)
 
 
 def _safe_filename(symbol: str) -> str:
@@ -58,6 +62,7 @@ class DuckDBStore:
         self.sec_form4_dir = self.data_dir / "parquet" / "sec_form4"
         self.guidance_dir = self.data_dir / "parquet" / "guidance"
         self.capex_dir = self.data_dir / "parquet" / "capex"
+        self.sentiment_dir = self.data_dir / "parquet" / "sentiment"
         self.db_path = self.data_dir / "quant.duckdb"
         self.bars_dir.mkdir(parents=True, exist_ok=True)
         self.fx_dir.mkdir(parents=True, exist_ok=True)
@@ -70,6 +75,7 @@ class DuckDBStore:
         self.sec_form4_dir.mkdir(parents=True, exist_ok=True)
         self.guidance_dir.mkdir(parents=True, exist_ok=True)
         self.capex_dir.mkdir(parents=True, exist_ok=True)
+        self.sentiment_dir.mkdir(parents=True, exist_ok=True)
 
     def bar_path(self, market: str, symbol: str) -> Path:
         market_dir = self.bars_dir / market
@@ -102,6 +108,79 @@ class DuckDBStore:
 
     def capex_path(self, symbol: str) -> Path:
         return self.capex_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def sentiment_path(self, symbol: str) -> Path:
+        return self.sentiment_dir / f"{_safe_filename(symbol)}.parquet"
+
+    def upsert_stock_sentiment(self, symbol: str, df: pd.DataFrame) -> int:
+        if df.empty:
+            return 0
+        path = self.sentiment_path(symbol)
+        incoming = df[SENTIMENT_COLUMNS].copy()
+        incoming["snapshot_date"] = pd.to_datetime(incoming["snapshot_date"])
+        incoming["updated_at"] = pd.to_datetime(incoming["updated_at"], utc=True)
+        for col in [
+            "short_pct_float",
+            "short_ratio_dtc",
+            "shares_short",
+            "shares_short_prior",
+            "short_change_mom_pct",
+            "put_call_oi_ratio",
+            "put_call_vol_ratio",
+            "opt_bull_pct",
+            "opt_bear_pct",
+            "anl_bull_0m",
+            "anl_hold_0m",
+            "anl_bear_0m",
+            "anl_bull_1m",
+            "anl_bear_1m",
+            "anl_bull_2m",
+            "anl_bear_2m",
+            "anl_bull_3m",
+            "anl_bear_3m",
+            "anl_bull_chg_1m",
+            "anl_bear_chg_1m",
+            "anl_bull_chg_3m",
+            "anl_bear_chg_3m",
+        ]:
+            incoming[col] = pd.to_numeric(incoming[col], errors="coerce").astype("float64")
+        if path.exists():
+            existing = pd.read_parquet(path)
+            existing["snapshot_date"] = pd.to_datetime(existing["snapshot_date"])
+            existing["updated_at"] = pd.to_datetime(existing["updated_at"], utc=True)
+            merged = pd.concat([existing, incoming], ignore_index=True)
+        else:
+            merged = incoming
+        merged = (
+            merged.sort_values(["snapshot_date", "updated_at"])
+            .drop_duplicates(subset=["symbol", "snapshot_date"], keep="last")
+            .sort_values("snapshot_date", ascending=False)
+            .reset_index(drop=True)
+        )
+        tmp_path = path.with_suffix(".parquet.tmp")
+        merged.to_parquet(tmp_path, index=False)
+        tmp_path.replace(path)
+        return len(merged)
+
+    def read_stock_sentiment(self, symbols: list[str] | None = None) -> pd.DataFrame:
+        files = sorted(self.sentiment_dir.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame(columns=SENTIMENT_COLUMNS)
+        glob_s = str(self.sentiment_dir / "*.parquet").replace("'", "''")
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ", ".join(["?"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM read_parquet('{glob_s}', union_by_name=true){where_sql} ORDER BY symbol, snapshot_date DESC"
+        with duckdb.connect(str(self.db_path)) as conn:
+            df = conn.execute(sql, params).df()
+        if not df.empty:
+            df["snapshot_date"] = pd.to_datetime(df["snapshot_date"])
+            df["updated_at"] = pd.to_datetime(df["updated_at"], utc=True)
+        return df
 
     def upsert_capex(self, symbol: str, df: pd.DataFrame) -> int:
         if df.empty:
@@ -140,7 +219,7 @@ class DuckDBStore:
             clauses.append(f"symbol IN ({placeholders})")
             params.extend(symbols)
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM read_parquet('{glob_s}'){where_sql} ORDER BY symbol, quarter_end DESC"
+        sql = f"SELECT * FROM read_parquet('{glob_s}', union_by_name=true){where_sql} ORDER BY symbol, quarter_end DESC"
         with duckdb.connect(str(self.db_path)) as conn:
             df = conn.execute(sql, params).df()
         if not df.empty:
@@ -281,7 +360,7 @@ class DuckDBStore:
             clauses.append(f"symbol IN ({placeholders})")
             params.extend(symbols)
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM read_parquet('{glob_s}'){where_sql} ORDER BY as_of_date DESC, symbol"
+        sql = f"SELECT * FROM read_parquet('{glob_s}', union_by_name=true){where_sql} ORDER BY as_of_date DESC, symbol"
         with duckdb.connect(str(self.db_path)) as conn:
             df = conn.execute(sql, params).df()
         if not df.empty:
@@ -328,7 +407,7 @@ class DuckDBStore:
             clauses.append(f"symbol IN ({placeholders})")
             params.extend(symbols)
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM read_parquet('{er_glob}'){where_sql} ORDER BY symbol, earnings_date DESC"
+        sql = f"SELECT * FROM read_parquet('{er_glob}', union_by_name=true){where_sql} ORDER BY symbol, earnings_date DESC"
         with duckdb.connect(str(self.db_path)) as conn:
             df = conn.execute(sql, params).df()
         if not df.empty:
@@ -638,6 +717,7 @@ class DuckDBStore:
         sec_f4_files = list(self.sec_form4_dir.glob("*.parquet"))
         guid_files = list(self.guidance_dir.glob("*.parquet"))
         capex_files = list(self.capex_dir.glob("*.parquet"))
+        sent_files = list(self.sentiment_dir.glob("*.parquet"))
         with duckdb.connect(str(self.db_path)) as conn:
             if bar_files:
                 bar_glob = str(self.bars_dir / "*" / "*.parquet").replace("'", "''")
@@ -672,27 +752,32 @@ class DuckDBStore:
             if earnings_files:
                 er_glob = str(self.earnings_dir / "*.parquet").replace("'", "''")
                 conn.execute(
-                    f"CREATE OR REPLACE VIEW v_earnings AS SELECT * FROM read_parquet('{er_glob}')"
+                    f"CREATE OR REPLACE VIEW v_earnings AS SELECT * FROM read_parquet('{er_glob}', union_by_name=true)"
                 )
             if sec_fil_files:
                 sf_glob = str(self.sec_filings_dir / "*.parquet").replace("'", "''")
                 conn.execute(
-                    f"CREATE OR REPLACE VIEW v_sec_filings AS SELECT * FROM read_parquet('{sf_glob}')"
+                    f"CREATE OR REPLACE VIEW v_sec_filings AS SELECT * FROM read_parquet('{sf_glob}', union_by_name=true)"
                 )
             if sec_f4_files:
                 f4_glob = str(self.sec_form4_dir / "*.parquet").replace("'", "''")
                 conn.execute(
-                    f"CREATE OR REPLACE VIEW v_sec_form4 AS SELECT * FROM read_parquet('{f4_glob}')"
+                    f"CREATE OR REPLACE VIEW v_sec_form4 AS SELECT * FROM read_parquet('{f4_glob}', union_by_name=true)"
                 )
             if guid_files:
                 g_glob = str(self.guidance_dir / "*.parquet").replace("'", "''")
                 conn.execute(
-                    f"CREATE OR REPLACE VIEW v_guidance AS SELECT * FROM read_parquet('{g_glob}')"
+                    f"CREATE OR REPLACE VIEW v_guidance AS SELECT * FROM read_parquet('{g_glob}', union_by_name=true)"
                 )
             if capex_files:
                 c_glob = str(self.capex_dir / "*.parquet").replace("'", "''")
                 conn.execute(
-                    f"CREATE OR REPLACE VIEW v_capex AS SELECT * FROM read_parquet('{c_glob}')"
+                    f"CREATE OR REPLACE VIEW v_capex AS SELECT * FROM read_parquet('{c_glob}', union_by_name=true)"
+                )
+            if sent_files:
+                s_glob = str(self.sentiment_dir / "*.parquet").replace("'", "''")
+                conn.execute(
+                    f"CREATE OR REPLACE VIEW v_stock_sentiment AS SELECT * FROM read_parquet('{s_glob}', union_by_name=true)"
                 )
 
     def read_all_bars(
@@ -1110,6 +1195,25 @@ def sync_hyperscaler_capex(
             results[hs.symbol] = f"ok ({len(df)}q, {total} total)"
         except Exception as exc:  # noqa: BLE001
             results[hs.symbol] = f"ERROR: {exc}"
+    store.refresh_views()
+    return results
+
+
+def sync_stock_sentiment(
+    store: DuckDBStore,
+    inst_cfg: InstitutionalConfig,
+    provider: StockSentimentProvider | None = None,
+) -> dict[str, str]:
+    """Fetch short interest, options Put/Call bull-bear ratio, and 4M rating trend snapshots."""
+    prov = provider or StockSentimentProvider()
+    results: dict[str, str] = {}
+    for st in inst_cfg.sentiment_stocks:
+        try:
+            df = prov.fetch_snapshot(symbol=st.symbol, market=st.market)
+            total = store.upsert_stock_sentiment(st.symbol, df)
+            results[st.symbol] = f"ok ({total} snapshots)"
+        except Exception as exc:  # noqa: BLE001
+            results[st.symbol] = f"ERROR: {exc}"
     store.refresh_views()
     return results
 

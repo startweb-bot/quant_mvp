@@ -41,6 +41,9 @@ uv run quant sec --sync --dry-run
 # 6f. Sync & view 2027 Top-3 Risk Radar (Inflation Rebound, AI CapEx Deceleration, Policy & Geopolitical Shocks)
 uv run quant radar --sync --dry-run
 
+# 6g. Sync & view Big Shorts/Bulls 13F option bets, Stock Short Interest % of Float, and Bull/Bear ratio changes
+uv run quant sentiment --sync --include-13f --dry-run
+
 # 7. Compare strategies with vs without causal MacroRegimeOverlay (VIX / HYG-IEF / TNX)
 uv run quant compare --start 2016-01-01 --macro
 
