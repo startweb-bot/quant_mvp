@@ -50,7 +50,7 @@ class MarketAlert(BaseModel):
     symbol: str
     market: str
     category: str
-    alert_type: Literal["DAILY_GAIN", "MOVE", "VOLUME", "TREND", "MACRO"] = "MOVE"
+    alert_type: Literal["DAILY_GAIN", "MOVE", "VOLUME", "TREND", "MACRO", "CARRY_UNWIND"] = "MOVE"
     message: str
 
 
@@ -62,6 +62,11 @@ class MacroRegimeSnapshot(BaseModel):
     tnx_change_20d_bps: float | None = None
     dxy_level: float | None = None
     dxy_ret_20d: float | None = None
+    usdjpy_level: float | None = None
+    usdjpy_ret_1d: float | None = None
+    usdjpy_ret_5d: float | None = None
+    usdjpy_ret_20d: float | None = None
+    carry_unwind_state: str = "UNKNOWN"
     credit_ratio: float | None = None
     credit_state: str = "UNKNOWN"
 
@@ -423,6 +428,56 @@ def _compute_macro_snapshot(
             snap.dxy_level = float(dxy_s.iloc[-1])
             snap.dxy_ret_20d = _safe_ret(dxy_s, 20)
 
+    jpy_grp = grouped.get("USDJPY")
+    if jpy_grp is not None and not jpy_grp.empty:
+        jpy_s = pd.to_numeric(jpy_grp["close"], errors="coerce").dropna()
+        if not jpy_s.empty:
+            jpy_val = float(jpy_s.iloc[-1])
+            jpy_r1 = _safe_ret(jpy_s, 1)
+            jpy_r5 = _safe_ret(jpy_s, 5)
+            jpy_r20 = _safe_ret(jpy_s, 20)
+            snap.usdjpy_level = round(jpy_val, 3)
+            snap.usdjpy_ret_1d = jpy_r1
+            snap.usdjpy_ret_5d = jpy_r5
+            snap.usdjpy_ret_20d = jpy_r20
+            if (
+                (jpy_r1 is not None and jpy_r1 <= alert_cfg.usdjpy_1d_drop_pct)
+                or (jpy_r5 is not None and jpy_r5 <= alert_cfg.usdjpy_5d_drop_pct)
+                or (jpy_r20 is not None and jpy_r20 <= alert_cfg.usdjpy_20d_drop_pct)
+            ):
+                snap.carry_unwind_state = "ALERT"
+                alerts.append(
+                    MarketAlert(
+                        severity="HIGH",
+                        symbol="USDJPY",
+                        market="US",
+                        category="macro",
+                        alert_type="CARRY_UNWIND",
+                        message=(
+                            f"日元套息平仓高危预警：USDJPY 急跌至 {jpy_val:.2f} "
+                            f"(1日 {_fmt_pct(jpy_r1)} · 5日 {_fmt_pct(jpy_r5)} · 20日 {_fmt_pct(jpy_r20)})，"
+                            f"警惕全球高杠杆资金去杠杆冲击纳指与半导体"
+                        ),
+                    )
+                )
+            elif (jpy_r5 is not None and jpy_r5 <= -0.015) or (jpy_r20 is not None and jpy_r20 <= -0.025):
+                snap.carry_unwind_state = "CAUTION"
+                alerts.append(
+                    MarketAlert(
+                        severity="MEDIUM",
+                        symbol="USDJPY",
+                        market="US",
+                        category="macro",
+                        alert_type="CARRY_UNWIND",
+                        message=(
+                            f"日元走强关注：USDJPY 回落至 {jpy_val:.2f} "
+                            f"(5日 {_fmt_pct(jpy_r5)} · 20日 {_fmt_pct(jpy_r20)})，密切盯防 BOJ 与套息资金波动"
+                        ),
+                    )
+                )
+            else:
+                snap.carry_unwind_state = "CALM"
+
     hyg_grp = grouped.get("HYG")
     ief_grp = grouped.get("IEF")
     if hyg_grp is not None and ief_grp is not None and not hyg_grp.empty and not ief_grp.empty:
@@ -607,6 +662,11 @@ def _render_markdown(
         (
             f"- **美元指数 (DXY)**: `{f'{macro.dxy_level:.2f}' if macro.dxy_level is not None else 'N/A'}` "
             f"(20日: {_fmt_pct(macro.dxy_ret_20d)}) | **信用利差 (HYG/IEF)**: **{macro.credit_state}**"
+        ),
+        (
+            f"- **美元兑日元 (USDJPY · 套息风向标)**: `{f'{macro.usdjpy_level:.2f}' if macro.usdjpy_level is not None else 'N/A'}` "
+            f"(1日: {_fmt_pct(macro.usdjpy_ret_1d)} · 5日: {_fmt_pct(macro.usdjpy_ret_5d)} · 20日: {_fmt_pct(macro.usdjpy_ret_20d)}) "
+            f"— 套息状态: **{macro.carry_unwind_state}**"
         ),
     ]
 

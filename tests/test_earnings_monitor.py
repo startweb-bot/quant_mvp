@@ -115,3 +115,96 @@ def test_events_and_earnings_report_and_duckdb_roundtrip(tmp_path: Path) -> None
     assert report.upcoming_events[0].event_type == "EARNINGS_SEASON"
     assert report.upcoming_events[0].days_until == 18
     assert any(ev.event_type == "FOMC" and ev.days_until == 32 for ev in report.upcoming_events)
+
+
+def test_global_events_7_categories_clash_weeks_and_usdjpy_carry_alert(tmp_path: Path) -> None:
+    from quant_mvp.config import (
+        WatchAlertConfig,
+        WatchItemConfig,
+        WatchlistConfig,
+        load_global_events,
+        load_macro_calendar,
+    )
+    from quant_mvp.data.models import BAR_COLUMNS
+    from quant_mvp.watch.digest import build_market_watch_digest
+    from quant_mvp.watch.macro_monitor import build_macro_monitor_report
+
+    ge = load_global_events()
+    cats = {e.category for e in ge.events}
+    assert cats == {
+        "us_macro_release",
+        "cn_hk_policy",
+        "global_cb",
+        "market_structure",
+        "tech_ai_event",
+        "sec_13f_deadline",
+        "opec_energy",
+    }
+
+    report = build_events_and_earnings_report(
+        earnings_cfg=load_earnings_calendar(),
+        earnings_df=pd.DataFrame(),
+        macro_calendar=load_macro_calendar(),
+        reference_date=date(2026, 12, 26),
+        global_events_cfg=ge,
+    )
+    assert len(report.global_events) >= 60
+    assert report.global_events_30d_count >= 5
+    # Verify high-vol clash weeks detected (including Mar 2027 super week: GTC + FOMC SEP + BOJ + Quadruple Witching)
+    assert len(report.high_vol_weeks) >= 4
+    mar_super = next((w for w in report.high_vol_weeks if w.week_start == "2027-03-15"), None)
+    assert mar_super is not None
+    assert mar_super.risk_level == "EXTREME"
+    assert mar_super.catalyst_count >= 3
+
+    # Test USDJPY sharp drop triggers Yen Carry-Trade unwind ALERT across digest & macro_monitor
+    days = pd.bdate_range("2026-11-01", periods=30)
+    jpy_vals = [155.0] * 28 + [154.0, 150.5]  # -2.27% 1D drop -> ALERT
+    df_jpy = pd.DataFrame(
+        {
+            "symbol": "USDJPY",
+            "market": "US",
+            "currency": "USD",
+            "trade_date": days,
+            "close_utc": [pd.Timestamp(d, tz="UTC") for d in days],
+            "open": jpy_vals,
+            "high": jpy_vals,
+            "low": jpy_vals,
+            "close": jpy_vals,
+            "adj_close": jpy_vals,
+            "adj_factor": [1.0] * len(days),
+            "volume": [0.0] * len(days),
+            "source": "test",
+        }
+    )[BAR_COLUMNS]
+    wl = WatchlistConfig(
+        items=[
+            WatchItemConfig(
+                symbol="USDJPY",
+                provider_symbol="JPY=X",
+                name="USD/JPY",
+                market="US",
+                currency="USD",
+                category="macro",
+                close_tz="UTC",
+            )
+        ]
+    )
+    digest = build_market_watch_digest(
+        bars_df=df_jpy,
+        watchlist=wl,
+        alert_cfg=WatchAlertConfig(),
+        archive_dir=tmp_path / "watch",
+    )
+    assert digest.macro.carry_unwind_state == "ALERT"
+    assert any(a.alert_type == "CARRY_UNWIND" and a.severity == "HIGH" for a in digest.alerts)
+
+    macro_rep = build_macro_monitor_report(
+        macro_df=pd.DataFrame(),
+        watch_df=df_jpy,
+        calendar=load_macro_calendar(),
+        alert_cfg=WatchAlertConfig(),
+        reference_date=date(2026, 12, 26),
+    )
+    assert macro_rep.market_macro.carry_unwind_state == "ALERT"
+    assert any(a.alert_type == "CARRY_UNWIND" for a in macro_rep.alerts)

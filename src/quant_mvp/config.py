@@ -203,6 +203,28 @@ class RiskRadar2027Config(BaseModel):
     policy_milestones: list[PolicyMilestoneConfig] = Field(default_factory=list)
 
 
+class GlobalEventConfig(BaseModel):
+    event_date: str
+    end_date: str | None = None
+    category: Literal[
+        "us_macro_release",
+        "cn_hk_policy",
+        "global_cb",
+        "market_structure",
+        "tech_ai_event",
+        "sec_13f_deadline",
+        "opec_energy",
+    ]
+    severity: Literal["HIGH", "MEDIUM", "INFO"] = "MEDIUM"
+    market_impact: Literal["US", "HK", "ALL"] = "ALL"
+    title: str
+    detail: str = ""
+
+
+class GlobalEventsConfig(BaseModel):
+    events: list[GlobalEventConfig] = Field(default_factory=list)
+
+
 class WatchAlertConfig(BaseModel):
     index_move_pct: float = 0.02
     etf_move_pct: float = 0.03
@@ -215,6 +237,9 @@ class WatchAlertConfig(BaseModel):
     vix_stress: float = 30.0
     vix_1d_jump_pct: float = 0.15
     volume_surge_ratio: float = 2.0
+    usdjpy_1d_drop_pct: float = -0.012
+    usdjpy_5d_drop_pct: float = -0.025
+    usdjpy_20d_drop_pct: float = -0.040
 
 
 class MacroRegimeConfig(BaseModel):
@@ -391,3 +416,12 @@ def load_risk_radar_2027(path: Path | None = None) -> RiskRadar2027Config:
     with cfg_path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     return RiskRadar2027Config.model_validate(raw)
+
+
+def load_global_events(path: Path | None = None) -> GlobalEventsConfig:
+    cfg_path = path or (project_root() / "config" / "global_events_2027.yaml")
+    if not cfg_path.exists():
+        return GlobalEventsConfig()
+    with cfg_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return GlobalEventsConfig.model_validate(raw)

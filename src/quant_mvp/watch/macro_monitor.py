@@ -68,6 +68,12 @@ class MarketMacroMetrics(BaseModel):
     dxy_20d_pct: float | None = None
     dxy_trend: Literal["STRONG", "NEUTRAL", "WEAK", "UNKNOWN"] = "UNKNOWN"
     dxy_date: str | None = None
+    usdjpy_level: float | None = None
+    usdjpy_1d_pct: float | None = None
+    usdjpy_5d_pct: float | None = None
+    usdjpy_20d_pct: float | None = None
+    usdjpy_date: str | None = None
+    carry_unwind_state: Literal["CALM", "CAUTION", "ALERT", "UNKNOWN"] = "UNKNOWN"
     vix_level: float | None = None
     vix_1d_pct: float | None = None
     vix3m_level: float | None = None
@@ -395,6 +401,55 @@ def build_macro_monitor_report(
                 )
             )
 
+    jpy_s = wmap.get("USDJPY")
+    if jpy_s is not None and not jpy_s.empty:
+        mm.usdjpy_level = round(float(jpy_s.iloc[-1]), 3)
+        mm.usdjpy_date = jpy_s.index[-1].strftime("%Y-%m-%d")
+        if len(jpy_s) >= 2 and jpy_s.iloc[-2] > 0:
+            mm.usdjpy_1d_pct = round(float(jpy_s.iloc[-1] / jpy_s.iloc[-2] - 1.0), 4)
+        if len(jpy_s) > 5 and jpy_s.iloc[-6] > 0:
+            mm.usdjpy_5d_pct = round(float(jpy_s.iloc[-1] / jpy_s.iloc[-6] - 1.0), 4)
+        if len(jpy_s) > 20 and jpy_s.iloc[-21] > 0:
+            mm.usdjpy_20d_pct = round(float(jpy_s.iloc[-1] / jpy_s.iloc[-21] - 1.0), 4)
+
+        if (
+            (mm.usdjpy_1d_pct is not None and mm.usdjpy_1d_pct <= cfg.usdjpy_1d_drop_pct)
+            or (mm.usdjpy_5d_pct is not None and mm.usdjpy_5d_pct <= cfg.usdjpy_5d_drop_pct)
+            or (mm.usdjpy_20d_pct is not None and mm.usdjpy_20d_pct <= cfg.usdjpy_20d_drop_pct)
+        ):
+            mm.carry_unwind_state = "ALERT"
+            alerts.append(
+                MarketAlert(
+                    severity="HIGH",
+                    symbol="USDJPY",
+                    market="US",
+                    category="macro",
+                    alert_type="CARRY_UNWIND",
+                    message=(
+                        f"日元套息平仓预警：USDJPY 跌至 {mm.usdjpy_level:.2f} "
+                        f"(1日 {_fmt(mm.usdjpy_1d_pct * 100 if mm.usdjpy_1d_pct is not None else None, '%', signed=True)} · "
+                        f"5日 {_fmt(mm.usdjpy_5d_pct * 100 if mm.usdjpy_5d_pct is not None else None, '%', signed=True)} · "
+                        f"20日 {_fmt(mm.usdjpy_20d_pct * 100 if mm.usdjpy_20d_pct is not None else None, '%', signed=True)})"
+                    ),
+                )
+            )
+        elif (mm.usdjpy_5d_pct is not None and mm.usdjpy_5d_pct <= -0.015) or (
+            mm.usdjpy_20d_pct is not None and mm.usdjpy_20d_pct <= -0.025
+        ):
+            mm.carry_unwind_state = "CAUTION"
+            alerts.append(
+                MarketAlert(
+                    severity="MEDIUM",
+                    symbol="USDJPY",
+                    market="US",
+                    category="macro",
+                    alert_type="CARRY_UNWIND",
+                    message=f"USDJPY 回落至 {mm.usdjpy_level:.2f}（日元走强，留意日本央行 BOJ 政策与套息资金波动）",
+                )
+            )
+        else:
+            mm.carry_unwind_state = "CALM"
+
     vix_s = wmap.get("^VIX")
     vix3m_s = wmap.get("^VIX3M")
     if vix_s is not None and not vix_s.empty:
@@ -485,6 +540,7 @@ def _render_macro_markdown(
         "#### 4. 10 年期美债 · 美元指数 · VIX 恐慌指数",
         f"- **10Y 美债收益率**: `{_fmt(mm.tnx_yield, '%')}`（20日 `{f'{mm.tnx_20d_bps:+.0f} bps' if mm.tnx_20d_bps is not None else 'N/A'}`）｜ **10Y-2Y 利差**: `{_fmt(mm.yield_spread_10y2y, '%', signed=True)}`（**{mm.yield_curve_state}**）",
         f"- **美元指数 (DXY)**: `{_fmt(mm.dxy_level)}`（20日 `{_fmt(mm.dxy_20d_pct * 100 if mm.dxy_20d_pct is not None else None, '%', signed=True)}` · **{mm.dxy_trend}**）",
+        f"- **美元兑日元 (USDJPY · 套息监测)**: `{_fmt(mm.usdjpy_level)}`（5日 `{_fmt(mm.usdjpy_5d_pct * 100 if mm.usdjpy_5d_pct is not None else None, '%', signed=True)}` · 20日 `{_fmt(mm.usdjpy_20d_pct * 100 if mm.usdjpy_20d_pct is not None else None, '%', signed=True)}` · **{mm.carry_unwind_state}**）",
         f"- **VIX 恐慌指数**: `{_fmt(mm.vix_level)}`（**{mm.vix_state}**）｜ **VIX / VIX3M**: `{f'{mm.vix_term_ratio:.3f}' if mm.vix_term_ratio is not None else 'N/A'}`（{'⚠️ 期限倒挂' if mm.vix_backwardation else '正常升水'}）",
     ]
     if alerts:

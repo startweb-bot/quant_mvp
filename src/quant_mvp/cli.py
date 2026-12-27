@@ -15,6 +15,7 @@ from quant_mvp.backtest.engine import CrossMarketBacktester
 from quant_mvp.backtest.validation import run_parameter_plateau, run_walk_forward
 from quant_mvp.config import (
     load_earnings_calendar,
+    load_global_events,
     load_institutional,
     load_macro_calendar,
     load_risk_radar_2027,
@@ -388,6 +389,7 @@ def earnings(
         earnings_df=store.read_earnings(),
         macro_calendar=macro_cal,
         price_df=combined_px,
+        global_events_cfg=load_global_events(),
     )
     console.print(Markdown(report.markdown_summary))
     if notify:

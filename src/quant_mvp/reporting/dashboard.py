@@ -14,6 +14,7 @@ from plotly.subplots import make_subplots
 from quant_mvp.backtest.engine import BacktestResult, CrossMarketBacktester
 from quant_mvp.config import (
     EarningsCalendarConfig,
+    GlobalEventsConfig,
     InstitutionalConfig,
     MacroCalendarConfig,
     RiskRadar2027Config,
@@ -21,6 +22,7 @@ from quant_mvp.config import (
     UniverseConfig,
     WatchlistConfig,
     load_earnings_calendar,
+    load_global_events,
     load_institutional,
     load_macro_calendar,
     load_risk_radar_2027,
@@ -1384,6 +1386,7 @@ def build_dashboard_report(
     institutional_cfg: InstitutionalConfig | None = None,
     earnings_calendar: EarningsCalendarConfig | None = None,
     risk_radar_cfg: RiskRadar2027Config | None = None,
+    global_events: GlobalEventsConfig | None = None,
     start_date: date | None = date(2016, 1, 1),
     end_date: date | None = None,
     include_macro: bool = True,
@@ -1410,6 +1413,7 @@ def build_dashboard_report(
     inst_cfg = institutional_cfg or load_institutional()
     er_cfg = earnings_calendar or load_earnings_calendar()
     radar_cfg = risk_radar_cfg or load_risk_radar_2027()
+    ge_cfg = global_events or load_global_events()
 
     bt = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=True)
     bt_bench = CrossMarketBacktester(settings=settings, universe=universe, apply_risk_overlay=False)
@@ -1521,6 +1525,7 @@ def build_dashboard_report(
         earnings_df=earnings_df,
         macro_calendar=cal,
         price_df=combined_px,
+        global_events_cfg=ge_cfg,
     )
     sec_guidance_report = build_sec_and_guidance_report(
         earnings_cfg=er_cfg,
@@ -1670,11 +1675,11 @@ def build_dashboard_report(
             "detail": f"已累积 {int(etf_hold_df['snapshot_date'].nunique()) if not etf_hold_df.empty else 0} 期快照用于变动对比",
         },
         {
-            "name": "美/港股重点财报日历",
-            "status": "OK" if not earnings_df.empty else "EMPTY",
-            "count": f"{int(earnings_df['symbol'].nunique()) if not earnings_df.empty else 0} / {len(er_cfg.focus_stocks)} 只龙头",
+            "name": "美/港股重点财报与全球大事件",
+            "status": "OK" if (not earnings_df.empty or events_report.global_events) else "EMPTY",
+            "count": f"{int(earnings_df['symbol'].nunique()) if not earnings_df.empty else 0} 财报 · {len(events_report.global_events)} 全球事件",
             "latest": events_report.as_of_date,
-            "detail": f"21 天内即将发布 {events_report.upcoming_21d_count} 家 · 四大财报季倒计时",
+            "detail": f"30天内全球重磅 {events_report.global_events_30d_count} 项 · 高波动共振周 {len(events_report.high_vol_weeks)} 个",
         },
         {
             "name": "SEC 披露 & 业绩指引",
@@ -2008,15 +2013,44 @@ def build_dashboard_report(
       <div class="card" id="events-countdown-section">
         <div class="controls">
           <div>
-            <h2 style="margin:0">⏰ 重大事件发布倒计时 &amp; 空窗期监控中心（财报季 + 美联储 FOMC）</h2>
-            <div class="sub">实时追踪四大财报季高峰/空窗期、美联储议息倒计时与静默期（Blackout）、以及 24 只美/港股龙头财报发布日</div>
+            <h2 style="margin:0">⏰ 重大事件发布倒计时 &amp; 高波动共振周监控中心</h2>
+            <div class="sub">整合四大财报季、FOMC 议息/静默期、非农/CPI/核心PCE、中国两会与政治局会议、日本央行 BOJ、四巫日、AI 科技大会、13F 截止日与 OPEC+</div>
           </div>
           <div id="window-state-pill"></div>
         </div>
         <div id="window-state-note" class="sub" style="margin-bottom:12px"></div>
         <div id="events-kpi-cards" class="kpi-grid" style="margin-bottom:14px"></div>
-        <div style="font-weight:600;font-size:13px;margin-bottom:8px">🗓️ 即将到来的重磅节点倒计时（FOMC 静默/决议 + 财报季开启 + 重点龙头财报）</div>
+        <div id="high-vol-weeks-box" style="margin-bottom:14px"></div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:8px">🗓️ 最近 12 项即将到来的重磅节点倒计时（宏观数据 + 央行 + 政策 + 财报 + 科技大会）</div>
         <ul id="upcoming-events-list" class="alert-list"></ul>
+      </div>
+
+      <div class="card" id="global-events-section">
+        <div class="controls">
+          <div>
+            <h2 style="margin:0">🌍 2027 全球 7 大类重磅事件倒计时全历（可按类别筛选）</h2>
+            <div class="sub">覆盖美国宏观数据 (NFP/CPI/PCE/纪要)、中国与港股政策/港股通休市、BOJ 与央行年会、四巫日与恒指/MSCI 调仓、CES/GTC 科技大会、13F 披露日与 OPEC+</div>
+          </div>
+          <div id="global-event-filters" style="display:flex; gap:6px; flex-wrap:wrap">
+            <button class="btn active" data-gecat="ALL">全部</button>
+            <button class="btn" data-gecat="HIGH_ONLY">🔴 仅一级高优</button>
+            <button class="btn" data-gecat="us_macro_release">📊 美国宏观</button>
+            <button class="btn" data-gecat="cn_hk_policy">🇨🇳 中国港股政策</button>
+            <button class="btn" data-gecat="global_cb">🇯🇵 BOJ 与央行</button>
+            <button class="btn" data-gecat="market_structure">⚡ 四巫日与指数</button>
+            <button class="btn" data-gecat="tech_ai_event">🚀 AI 科技大会</button>
+            <button class="btn" data-gecat="sec_13f_deadline">🏛️ 13F 披露日</button>
+            <button class="btn" data-gecat="opec_energy">🛢️ OPEC+ 能源</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:430px">
+          <table>
+            <thead>
+              <tr><th>倒计时</th><th>日期 / 周期</th><th>事件类别</th><th>影响市场</th><th>级别</th><th>重磅事件</th><th>盯盘与冲击要点</th></tr>
+            </thead>
+            <tbody id="global-events-tbody"></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card" id="risk-radar-2027-section">
@@ -2835,10 +2869,13 @@ def build_dashboard_report(
     // Render Watch Tab
     function renderWatchTab() {{
       const m = DATA.watch.macro || {{}};
+      const jpyState = m.carry_unwind_state || "UNKNOWN";
+      const jpyBadge = jpyState === "ALERT" ? "🔴 套息平仓预警" : (jpyState === "CAUTION" ? "🟠 日元走强关注" : (jpyState === "CALM" ? "🟢 套息稳定" : "待同步"));
       const cards = [
         {{ title: "VIX 恐慌指数", val: m.vix_level != null ? m.vix_level.toFixed(2) : "N/A", sub: "状态: " + (m.vix_state || "N/A") }},
         {{ title: "美国 10Y 国债收益率 (^TNX)", val: m.tnx_yield != null ? m.tnx_yield.toFixed(2) + "%" : "N/A", sub: "20日变动: " + (m.tnx_change_20d_bps != null ? (m.tnx_change_20d_bps >= 0 ? "+" : "") + m.tnx_change_20d_bps.toFixed(0) + " bps" : "N/A") }},
         {{ title: "美元指数 (DXY)", val: m.dxy_level != null ? m.dxy_level.toFixed(2) : "N/A", sub: "20日涨跌: " + (m.dxy_ret_20d != null ? (m.dxy_ret_20d * 100).toFixed(2) + "%" : "N/A") }},
+        {{ title: "🇯🇵 美元兑日元 (USDJPY · 套息)", val: m.usdjpy_level != null ? m.usdjpy_level.toFixed(2) : "N/A", sub: `${{jpyBadge}} · 5日 ${{m.usdjpy_ret_5d != null ? (m.usdjpy_ret_5d >= 0 ? "+" : "") + (m.usdjpy_ret_5d * 100).toFixed(2) + "%" : "N/A"}}` }},
         {{ title: "信用利差 (HYG / IEF)", val: m.credit_ratio != null ? m.credit_ratio.toFixed(4) : "N/A", sub: "信用环境: " + (m.credit_state || "N/A") }},
       ];
       document.getElementById("macro-cards").innerHTML = cards.map(c =>
@@ -3707,10 +3744,21 @@ def build_dashboard_report(
       const rateStr = (fomc.fed_target_low != null && fomc.fed_target_high != null)
         ? `${{fomc.fed_target_low.toFixed(2)}}% – ${{fomc.fed_target_high.toFixed(2)}}%` : "N/A";
       const sepTag = fomc.next_has_sep ? " · SEP" : "";
-      const nextStocks = (ee.stocks || []).filter(s => s.days_until != null).slice(0, 3);
+      const nextStocks = (ee.stocks || []).filter(s => s.days_until != null).slice(0, 2);
+      const nextGlobal = (ee.global_events || []).filter(g => g.severity === "HIGH").slice(0, 2);
+      const nextClash = (ee.high_vol_weeks || [])[0];
+      const globalPills = nextGlobal.map(g =>
+        `<span class="badge mono" style="border-color:var(--warn)">${{g.title.split("（")[0].split("(")[0].slice(0, 14)}} (<b>T-${{g.days_until}}天</b>)</span>`
+      ).join("");
       const stockPills = nextStocks.map(s =>
         `<span class="badge mono" style="border-color:var(--primary)">📈 ${{s.symbol}} ${{s.next_earnings_date.slice(5)}} (<b>T-${{s.days_until}}天</b>)</span>`
       ).join("");
+      const clashPill = nextClash
+        ? `<span class="pill bear mono" style="cursor:pointer" onclick="activateTab('macro', true, 'radar')">🔥 下个高波动共振周 ${{nextClash.week_start.slice(5)}} (${{nextClash.catalyst_count}}催化 · T-${{nextClash.days_until}}天)</span>`
+        : "";
+      const jpyBanner = mkt.usdjpy_level != null
+        ? ` · USDJPY ${{mkt.usdjpy_level.toFixed(2)}}${{mkt.carry_unwind_state === "ALERT" ? " 🔴套息警报" : (mkt.carry_unwind_state === "CAUTION" ? " 🟠关注" : "")}}`
+        : "";
       const winBadgeCls = ee.market_window_state === "DUAL_GAP" ? "neutral" : (ee.market_window_state === "DUAL_ACTIVE" ? "bear" : "bull");
 
       document.getElementById("fomc-banner").innerHTML = `
@@ -3720,21 +3768,21 @@ def build_dashboard_report(
               <span class="pill ${{winBadgeCls}}">${{ee.market_window_label || "事件窗口监测"}}</span>
               <span><b>🏛️ 下次 FOMC：</b><span class="mono">${{fw.next_decision_date || fomc.next_decision_date || "N/A"}}</span>（<b>T-${{fw.days_until_decision ?? fomc.days_until_next ?? "N/A"}}天</b>${{sepTag}} · 利率 <span class="mono">${{rateStr}}</span>）</span>
             </div>
-            <div class="sub mono">CPI ${{f(inf.cpi_yoy, "%")}} · 核心PCE ${{f(inf.core_pce_yoy, "%")}} · 10Y美债 ${{f(mkt.tnx_yield, "%")}} · DXY ${{f(mkt.dxy_level)}} · VIX ${{f(mkt.vix_level)}}</div>
+            <div class="sub mono">CPI ${{f(inf.cpi_yoy, "%")}} · PCE ${{f(inf.core_pce_yoy, "%")}} · 10Y ${{f(mkt.tnx_yield, "%")}} · DXY ${{f(mkt.dxy_level)}} · VIX ${{f(mkt.vix_level)}}${{jpyBanner}}</div>
           </div>
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-              <span class="badge">${{es.phase_label || "四大财报季监测"}}</span>
-              <span class="badge">${{fw.window_label || "FOMC 窗口"}}</span>
+              ${{clashPill}}
+              ${{globalPills}}
               ${{stockPills}}
             </div>
-            <button class="btn" id="jump-events-btn" style="padding:3px 9px;font-size:12px">查看完整财报与议息倒计时 →</button>
+            <button class="btn" id="jump-events-btn" style="padding:3px 9px;font-size:12px">查看全球事件与共振周全历 →</button>
           </div>
         </div>`;
 
       const jumpBtn = document.getElementById("jump-events-btn");
       if (jumpBtn) {{
-        jumpBtn.addEventListener("click", () => activateTab("macro", true, "earnings"));
+        jumpBtn.addEventListener("click", () => activateTab("macro", true, "radar"));
       }}
 
       // Events Countdown & Blackout Center (Tab 2 Top)
@@ -3769,9 +3817,31 @@ def build_dashboard_report(
       ).join("");
 
       const evList = ee.upcoming_events || [];
+      const clashWeeks = ee.high_vol_weeks || [];
+      const hvWrap = document.getElementById("high-vol-weeks-box");
+      if (hvWrap) {{
+        hvWrap.innerHTML = clashWeeks.length ? `
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px">🔥 未来高波动事件共振周预警（单周 ≥ 2 项一级宏观/央行/四巫日/龙头财报撞车）</div>
+          <div class="alloc-grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr));margin-bottom:0">
+            ${{clashWeeks.slice(0, 6).map(cw => {{
+              const isExt = cw.risk_level === "EXTREME";
+              const bdr = isExt ? "var(--err)" : "var(--warn)";
+              const chips = (cw.events || []).map(x => `<span class="badge" style="margin:2px 4px 2px 0">${{x}}</span>`).join("");
+              return `<div class="alloc-item" style="border-left:3px solid ${{bdr}}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                  <span class="pill ${{isExt ? 'bear' : 'neutral'}}">${{cw.risk_label}}</span>
+                  <span class="mono sub"><b>T-${{cw.days_until}}天</b> · ${{cw.week_start}} ~ ${{cw.week_end.slice(5)}}</span>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;margin:4px 0">${{chips}}</div>
+                <div class="sub" style="font-size:11.5px">${{cw.summary}}</div>
+              </div>`;
+            }}).join("")}}
+          </div>` : "";
+      }}
+
       document.getElementById("upcoming-events-list").innerHTML = evList.length
-        ? evList.slice(0, 10).map(ev => {{
-            const border = ev.event_type === "FOMC" || ev.event_type === "EARNINGS_SEASON"
+        ? evList.slice(0, 12).map(ev => {{
+            const border = ev.severity === "HIGH"
               ? "var(--err)"
               : (ev.days_until <= 7 ? "var(--warn)" : "var(--primary)");
             return `<li style="border-left:3px solid ${{border}};display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px">
@@ -3780,6 +3850,42 @@ def build_dashboard_report(
             </li>`;
           }}).join("")
         : `<li>暂无即将发布的事件排期。</li>`;
+
+      // Render 2027 7-Category Global Events Full Calendar with Filter Buttons
+      const allGlobalEvs = ee.global_events || [];
+      let activeGeCat = "ALL";
+      function renderGlobalEventsTable() {{
+        document.querySelectorAll("#global-event-filters .btn").forEach(b => b.classList.toggle("active", b.dataset.gecat === activeGeCat));
+        let rows = [...allGlobalEvs];
+        if (activeGeCat === "HIGH_ONLY") rows = rows.filter(r => r.severity === "HIGH");
+        else if (activeGeCat !== "ALL") rows = rows.filter(r => r.category === activeGeCat);
+
+        const tbody = document.getElementById("global-events-tbody");
+        if (!tbody) return;
+        tbody.innerHTML = rows.length ? rows.map(r => {{
+          const dtRange = r.end_date && r.end_date !== r.event_date ? `${{r.event_date}} ~ ${{r.end_date.slice(5)}}` : r.event_date;
+          const cdBadge = r.is_ongoing
+            ? '<span class="pill bear">🔥 进行中</span>'
+            : `<span class="pill ${{r.days_until <= 14 ? 'bear' : (r.days_until <= 45 ? 'bull' : 'neutral')}} mono">T-${{r.days_until}}天</span>`;
+          const sevBadge = r.severity === "HIGH"
+            ? '<span class="pill bear">HIGH</span>'
+            : (r.severity === "MEDIUM" ? '<span class="pill neutral">MED</span>' : '<span class="sub">INFO</span>');
+          const mktTag = r.market_impact === "ALL" ? "美+港" : (r.market_impact === "US" ? "美股" : "港股");
+          return `<tr>
+            <td style="text-align:center">${{cdBadge}}</td>
+            <td class="mono"><b>${{dtRange}}</b></td>
+            <td><span class="badge">${{r.category_label}}</span></td>
+            <td style="text-align:center">${{mktTag}}</td>
+            <td style="text-align:center">${{sevBadge}}</td>
+            <td style="text-align:left;white-space:normal;min-width:210px"><b>${{r.title}}</b></td>
+            <td style="text-align:left;white-space:normal;min-width:260px;color:var(--muted);font-size:12px">${{r.detail}}</td>
+          </tr>`;
+        }}).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted)">当前类别下暂无后续事件</td></tr>`;
+      }}
+      document.querySelectorAll("#global-event-filters .btn").forEach(b => {{
+        b.addEventListener("click", () => {{ activeGeCat = b.dataset.gecat; renderGlobalEventsTable(); }});
+      }});
+      renderGlobalEventsTable();
 
       // Render 2027 Top-3 Risk Radar (Tab 2)
       const rr = DATA.risk_radar_2027 || {{}};
@@ -4071,6 +4177,11 @@ def build_dashboard_report(
           title: "💵 美元指数 (DXY)",
           val: f(mkt.dxy_level),
           sub: `趋势: ${{mkt.dxy_trend || "N/A"}} · 20日 ${{mkt.dxy_20d_pct != null ? f(mkt.dxy_20d_pct * 100, "%", true) : "N/A"}} · 截至 ${{mkt.dxy_date || "N/A"}}`
+        }},
+        {{
+          title: "🇯🇵 美元兑日元 (USDJPY · 套息预警)",
+          val: `${{f(mkt.usdjpy_level)}} (${{mkt.carry_unwind_state === "ALERT" ? "🔴平仓警报" : (mkt.carry_unwind_state === "CAUTION" ? "🟠关注" : "🟢平稳")}})`,
+          sub: `1日 ${{mkt.usdjpy_1d_pct != null ? f(mkt.usdjpy_1d_pct * 100, "%", true) : "N/A"}} · 5日 ${{mkt.usdjpy_5d_pct != null ? f(mkt.usdjpy_5d_pct * 100, "%", true) : "N/A"}} · 20日 ${{mkt.usdjpy_20d_pct != null ? f(mkt.usdjpy_20d_pct * 100, "%", true) : "N/A"}}`
         }},
         {{
           title: "⚡ VIX 恐慌指数 & 期限结构",

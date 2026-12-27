@@ -116,6 +116,17 @@ items:
     close_tz: America/New_York
     close_time: "16:00"
 
+  - symbol: "USDJPY"
+    provider_symbol: "JPY=X"
+    name: 美元兑日元 (USD/JPY · 日元套息风向标)
+    provider: yfinance
+    market: US
+    currency: USD
+    category: macro
+    sector: 汇率套息
+    close_tz: UTC
+    close_time: "21:00"
+
   - symbol: HYG
     provider_symbol: HYG
     name: iShares High Yield Corp Bond ETF

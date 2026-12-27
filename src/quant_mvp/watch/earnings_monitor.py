@@ -6,7 +6,17 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from quant_mvp.config import EarningsCalendarConfig, MacroCalendarConfig
+from quant_mvp.config import EarningsCalendarConfig, GlobalEventsConfig, MacroCalendarConfig
+
+GLOBAL_EVENT_CATEGORY_LABELS: dict[str, str] = {
+    "us_macro_release": "📊 美国宏观数据",
+    "cn_hk_policy": "🇨🇳 中国港股政策",
+    "global_cb": "🇯🇵 BOJ 与全球央行",
+    "market_structure": "⚡ 四巫日与指数调仓",
+    "tech_ai_event": "🚀 AI 科技大会",
+    "sec_13f_deadline": "🏛️ 13F 披露截止日",
+    "opec_energy": "🛢️ OPEC+ 能源产量",
+}
 
 
 class FomcWindowStatus(BaseModel):
@@ -78,10 +88,36 @@ class StockEarningsRow(BaseModel):
 class CountdownEvent(BaseModel):
     event_date: str
     days_until: int
-    event_type: str  # FOMC | FOMC_BLACKOUT | EARNINGS_SEASON | STOCK_EARNINGS
+    event_type: str  # FOMC | FOMC_BLACKOUT | EARNINGS_SEASON | STOCK_EARNINGS | GLOBAL_EVENT
+    category: str = ""
     severity: str  # HIGH | MEDIUM | INFO
     title: str
     detail: str
+
+
+class GlobalEventRow(BaseModel):
+    event_date: str
+    end_date: str | None = None
+    days_until: int
+    is_ongoing: bool = False
+    category: str
+    category_label: str
+    severity: str
+    market_impact: str
+    title: str
+    detail: str
+
+
+class HighVolWeekAlert(BaseModel):
+    week_id: str  # e.g. 2027-W11
+    week_start: str
+    week_end: str
+    days_until: int
+    risk_level: str  # EXTREME | HIGH
+    risk_label: str
+    catalyst_count: int
+    events: list[str] = Field(default_factory=list)
+    summary: str = ""
 
 
 class EventsAndEarningsReport(BaseModel):
@@ -93,8 +129,11 @@ class EventsAndEarningsReport(BaseModel):
     earnings_season: EarningsSeasonStatus
     stocks: list[StockEarningsRow] = Field(default_factory=list)
     upcoming_events: list[CountdownEvent] = Field(default_factory=list)
+    global_events: list[GlobalEventRow] = Field(default_factory=list)
+    high_vol_weeks: list[HighVolWeekAlert] = Field(default_factory=list)
     upcoming_7d_count: int = 0
     upcoming_21d_count: int = 0
+    global_events_30d_count: int = 0
     markdown_summary: str = ""
 
 
@@ -372,14 +411,115 @@ def _recent_returns_map(price_df: pd.DataFrame) -> dict[str, tuple[float | None,
     return out
 
 
+def _compute_global_events_and_clash_weeks(
+    global_events_cfg: GlobalEventsConfig | None,
+    fomc_win: FomcWindowStatus,
+    season_st: EarningsSeasonStatus,
+    stock_rows: list[StockEarningsRow],
+    ref_dt: date,
+) -> tuple[list[GlobalEventRow], list[HighVolWeekAlert]]:
+    """Build sorted 7-category global events list and detect multi-catalyst High-Volatility Event Weeks."""
+    global_rows: list[GlobalEventRow] = []
+    if global_events_cfg is not None:
+        for ev in global_events_cfg.events:
+            s_dt = date.fromisoformat(ev.event_date)
+            e_dt = date.fromisoformat(ev.end_date) if ev.end_date else s_dt
+            if e_dt < ref_dt:
+                continue
+            is_ongoing = s_dt <= ref_dt <= e_dt
+            days_until = 0 if is_ongoing else (s_dt - ref_dt).days
+            global_rows.append(
+                GlobalEventRow(
+                    event_date=ev.event_date,
+                    end_date=ev.end_date,
+                    days_until=days_until,
+                    is_ongoing=is_ongoing,
+                    category=ev.category,
+                    category_label=GLOBAL_EVENT_CATEGORY_LABELS.get(ev.category, ev.category),
+                    severity=ev.severity,
+                    market_impact=ev.market_impact,
+                    title=ev.title,
+                    detail=ev.detail,
+                )
+            )
+    global_rows.sort(key=lambda r: (r.days_until, 0 if r.severity == "HIGH" else 1, r.title))
+
+    # Collect HIGH-impact catalysts across FOMC, 7 Global Categories, Earnings Season starts, and P1 Earnings
+    # Group by ISO calendar week (Mon..Sun) to detect "高波动事件共振周"
+    week_buckets: dict[tuple[int, int], list[tuple[date, str]]] = {}
+
+    def _add_catalyst(dt_str: str, label: str) -> None:
+        dt = date.fromisoformat(dt_str)
+        if dt < ref_dt or (dt - ref_dt).days > 365:
+            return
+        iso = dt.isocalendar()
+        key = (int(iso.year), int(iso.week))
+        bucket = week_buckets.setdefault(key, [])
+        if all(existing_lbl != label for _, existing_lbl in bucket):
+            bucket.append((dt, label))
+
+    for m in fomc_win.upcoming_meetings:
+        d_str = str(m.get("decision_date") or "")
+        if d_str:
+            sep_tag = " (含SEP)" if m.get("has_sep") else ""
+            _add_catalyst(d_str, f"🏛️ FOMC 利率决议{sep_tag} ({d_str[5:]})")
+
+    for w in season_st.schedule:
+        if w.kind == "SEASON" and w.days_until_start is not None and w.days_until_start >= 0:
+            _add_catalyst(w.start_date, f"📊 {w.label}开启 ({w.start_date[5:]})")
+
+    for r in stock_rows:
+        if r.next_earnings_date and r.priority == 1 and r.days_until is not None and r.days_until >= 0:
+            _add_catalyst(r.next_earnings_date, f"📈 {r.symbol} 财报 ({r.next_earnings_date[5:]})")
+
+    for g in global_rows:
+        if g.severity == "HIGH":
+            short_title = g.title.split("（")[0].split("(")[0].strip()
+            _add_catalyst(g.event_date, f"{short_title} ({g.event_date[5:]})")
+
+    clash_weeks: list[HighVolWeekAlert] = []
+    for (iso_yr, iso_wk), items in sorted(week_buckets.items()):
+        if len(items) < 2:
+            continue
+        items.sort(key=lambda x: x[0])
+        wk_mon = date.fromisocalendar(iso_yr, iso_wk, 1)
+        wk_sun = date.fromisocalendar(iso_yr, iso_wk, 7)
+        d_away = max(0, (wk_mon - ref_dt).days)
+        cnt = len(items)
+        if cnt >= 3:
+            r_lvl = "EXTREME"
+            r_lbl = f"🔴 超级核爆周 ({cnt} 大催化共振)"
+            summ = "单周内 3 个及以上一级宏观/央行/科技或四巫日事件集中撞车，波动率极易脉冲放大，注意控制仓位与杠杆。"
+        else:
+            r_lvl = "HIGH"
+            r_lbl = f"🟠 高波动共振周 ({cnt} 大催化叠加)"
+            summ = "多项重磅数据/议息/财报集中于同一交易周，跨资产联动加剧，防范跳空缺口风险。"
+        clash_weeks.append(
+            HighVolWeekAlert(
+                week_id=f"{iso_yr}-W{iso_wk:02d}",
+                week_start=wk_mon.isoformat(),
+                week_end=wk_sun.isoformat(),
+                days_until=d_away,
+                risk_level=r_lvl,
+                risk_label=r_lbl,
+                catalyst_count=cnt,
+                events=[lbl for _, lbl in items],
+                summary=summ,
+            )
+        )
+    clash_weeks.sort(key=lambda w: w.days_until)
+    return global_rows, clash_weeks
+
+
 def build_events_and_earnings_report(
     earnings_cfg: EarningsCalendarConfig,
     earnings_df: pd.DataFrame,
     macro_calendar: MacroCalendarConfig,
     price_df: pd.DataFrame | None = None,
     reference_date: date | None = None,
+    global_events_cfg: GlobalEventsConfig | None = None,
 ) -> EventsAndEarningsReport:
-    """Build unified Four Earnings Seasons + FOMC Blackout/Gap + Priority Stock Earnings Countdown report."""
+    """Build unified Four Earnings Seasons + FOMC Blackout/Gap + 7-Category Global Events + Clash Weeks report."""
     ref_dt = reference_date or datetime.now(UTC).date()
     fomc_win = compute_fomc_window_status(macro_calendar, ref_dt)
     season_st = compute_earnings_seasons_schedule(earnings_cfg, ref_dt)
@@ -524,6 +664,28 @@ def build_events_and_earnings_report(
                     detail=f"{r.season_tag} · {eps_txt}{surp_txt}",
                 )
             )
+    global_rows, clash_weeks = _compute_global_events_and_clash_weeks(
+        global_events_cfg=global_events_cfg,
+        fomc_win=fomc_win,
+        season_st=season_st,
+        stock_rows=stock_rows,
+        ref_dt=ref_dt,
+    )
+    global_30d = sum(1 for g in global_rows if g.days_until <= 30)
+
+    for g in global_rows:
+        if g.days_until <= 90 and g.severity in {"HIGH", "MEDIUM"}:
+            events.append(
+                CountdownEvent(
+                    event_date=g.event_date,
+                    days_until=g.days_until,
+                    event_type="GLOBAL_EVENT",
+                    category=g.category,
+                    severity=g.severity,
+                    title=g.title,
+                    detail=f"{g.category_label} · {g.detail}",
+                )
+            )
     events.sort(key=lambda e: (e.days_until, 0 if e.severity == "HIGH" else 1, e.title))
 
     # Overall composite window state (combining Earnings Season + FOMC Window)
@@ -586,6 +748,14 @@ def build_events_and_earnings_report(
             f"{r.market} | {eps_s} | {surp_s} | {r20_s} |"
         )
 
+    if clash_weeks:
+        md_lines.extend(["", "#### 4. 🔥 未来高波动事件共振周预警 (Top 5)"])
+        for cw in clash_weeks[:5]:
+            md_lines.append(
+                f"- **{cw.risk_label}** (`{cw.week_start} ~ {cw.week_end}` · 倒计时 {cw.days_until} 天): "
+                + " + ".join(cw.events)
+            )
+
     return EventsAndEarningsReport(
         as_of_date=ref_dt.isoformat(),
         market_window_state=mw_state,
@@ -594,8 +764,11 @@ def build_events_and_earnings_report(
         fomc_window=fomc_win,
         earnings_season=season_st,
         stocks=stock_rows,
-        upcoming_events=events[:20],
+        upcoming_events=events[:25],
+        global_events=global_rows,
+        high_vol_weeks=clash_weeks[:10],
         upcoming_7d_count=up_7d,
         upcoming_21d_count=up_21d,
+        global_events_30d_count=global_30d,
         markdown_summary="\n".join(md_lines),
     )

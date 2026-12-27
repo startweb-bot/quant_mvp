@@ -457,6 +457,7 @@ def build_risk_radar_2027_report(
     xlv_s = _market_series(watch_df, "XLV")
     gld_s = _market_series(watch_df, "GLD")
     dxy_s = _market_series(watch_df, "DX-Y.NYB", col="close")
+    usdjpy_s = _market_series(watch_df, "USDJPY", col="close")
     usdcny_s = _fx_series(fx_df, "USDCNY")
     ndx_s = _market_series(watch_df, "^NDX")
     sox_s = _market_series(watch_df, "^SOX")
@@ -480,6 +481,10 @@ def build_risk_radar_2027_report(
     )
     gld_r20 = _ret(gld_s, 20)
     dxy_val = float(dxy_s.iloc[-1]) if not dxy_s.empty else None
+    usdjpy_val = float(usdjpy_s.iloc[-1]) if not usdjpy_s.empty else None
+    usdjpy_r1 = _ret(usdjpy_s, 1)
+    usdjpy_r5 = _ret(usdjpy_s, 5)
+    usdjpy_r20 = _ret(usdjpy_s, 20)
 
     pol_score = 22
     pol_triggers: list[str] = []
@@ -557,6 +562,36 @@ def build_risk_radar_2027_report(
                 value=f"20日 {gld_r20 * 100:+.1f}%",
                 status=gld_st,
                 note="财政赤字与地缘冲突避险需求",
+            )
+        )
+
+    if usdjpy_val is not None:
+        jpy_alert = (
+            (usdjpy_r1 is not None and usdjpy_r1 <= -0.012)
+            or (usdjpy_r5 is not None and usdjpy_r5 <= -0.025)
+            or (usdjpy_r20 is not None and usdjpy_r20 <= -0.040)
+        )
+        jpy_caution = (usdjpy_r5 is not None and usdjpy_r5 <= -0.015) or (
+            usdjpy_r20 is not None and usdjpy_r20 <= -0.025
+        )
+        jpy_st = "HIGH" if jpy_alert else ("ELEVATED" if jpy_caution else "LOW")
+        if jpy_alert:
+            pol_score += 18
+            pol_triggers.append(
+                f"日元套息平仓警报：USDJPY 急跌至 {usdjpy_val:.2f}（5日 {(usdjpy_r5 or 0) * 100:+.1f}% · 20日 {(usdjpy_r20 or 0) * 100:+.1f}%），警惕科技/半导体去杠杆冲击"
+            )
+        elif jpy_caution:
+            pol_score += 8
+            pol_triggers.append(
+                f"日元走强关注：USDJPY 回落至 {usdjpy_val:.2f}（5日 {(usdjpy_r5 or 0) * 100:+.1f}%），留意 BOJ 与套息资金波动"
+            )
+        pol_metrics.append(
+            RiskMetricItem(
+                label="日元套息代理 (USDJPY)",
+                value=f"{usdjpy_val:.2f}"
+                + (f" (5日 {usdjpy_r5 * 100:+.1f}%)" if usdjpy_r5 is not None else ""),
+                status=jpy_st,
+                note="急跌代表日元急升、全球套息平仓风险",
             )
         )
 

@@ -113,6 +113,10 @@ def test_build_dashboard_report_generates_complete_html(
     assert "tab-macro" in content
     assert "fomc-banner" in content
     assert "events-countdown-section" in content
+    assert "high-vol-weeks-box" in content
+    assert "global-events-section" in content
+    assert "global-event-filters" in content
+    assert "USDJPY" in content
     assert "earnings-seasons-section" in content
     assert "earnings-calendar-section" in content
     assert "guidance-section" in content
